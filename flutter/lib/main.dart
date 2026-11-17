@@ -1,0 +1,197 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'bridge.dart';
+import 'feeds.dart';
+import 'library.dart';
+import 'reader/common.dart';
+import 'search.dart';
+import 'settings.dart';
+import 'theme.dart';
+
+Future<void> main(List<String> args) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await core('init', {
+    'data': (await getApplicationSupportDirectory()).path,
+    'cache': (await getApplicationCacheDirectory()).path,
+  });
+  await prefs.load();
+  squareCorners.value = (await getSetting('square')) == '1';
+  runApp(App(open: args.firstOrNull));
+}
+
+class App extends StatelessWidget {
+  /// A file named on the command line: added to the library and opened.
+  final String? open;
+  const App({super.key, this.open});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: squareCorners,
+    builder: (context, square, _) => MaterialApp(
+      title: 'B-Reader',
+      debugShowCheckedModeBanner: false,
+      theme: dwlTheme(showFocusOutline: true, squareCorners: square),
+      home: Shell(open: open),
+    ),
+  );
+}
+
+/// The four pages and the bar that switches between them: a rail beside
+/// wide windows, a bottom bar on narrow ones.
+class Shell extends StatefulWidget {
+  final String? open;
+  const Shell({super.key, this.open});
+
+  @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> {
+  int _index = 0;
+  final _feeds = GlobalKey<FeedsPageState>();
+  final _library = GlobalKey<LibraryPageState>();
+  final _search = GlobalKey<SearchPageState>();
+
+  static const _pages = [
+    (Icons.rss_feed, 'Feeds'),
+    (Icons.menu_book_outlined, 'Library'),
+    (Icons.search, 'Search'),
+    (Icons.settings_outlined, 'Settings'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    final path = widget.open;
+    if (path == null) return;
+    _index = 1;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        final book = await core('book_import', {
+          'path': File(path).absolute.path,
+        });
+        if (mounted) await openBook(context, book['id']);
+      } catch (e) {
+        if (mounted) toast(context, e);
+      }
+      _library.currentState?.load();
+    });
+  }
+
+  void _go(int index) {
+    setState(() => _index = index);
+    if (index == 1) _library.currentState?.load();
+  }
+
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (isTyping) {
+      // Escape leaves a search field, back to the page's shortcuts.
+      if (key != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+      node.requestFocus();
+      return KeyEventResult.handled;
+    }
+    final digit = const [
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.digit2,
+      LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4,
+    ].indexOf(key);
+    if (digit >= 0) {
+      _go(digit);
+    } else if (key == LogicalKeyboardKey.slash) {
+      if (_index == 3) _go(2);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        [
+          _feeds.currentState?.focusSearch,
+          _library.currentState?.focusSearch,
+          _search.currentState?.focusSearch,
+        ][_index]?.call();
+      });
+    } else if (key == LogicalKeyboardKey.question) {
+      showShortcuts(context, [
+        ('1  2  3  4', 'Feeds, Library, Search, Settings'),
+        ('/', 'Search this page'),
+        ('Esc', 'Leave the search field'),
+        if (_index == 0) ...FeedsPageState.keyHelp,
+        if (_index == 1) ...const [
+          ('Arrows, Enter', 'Choose and open a book'),
+          ('x', 'Book details and actions'),
+          ('r', 'Sync with the book server'),
+        ],
+      ]);
+    } else if (_index == 1 && key == LogicalKeyboardKey.keyR) {
+      _library.currentState?.sync();
+    } else if (_index != 0 ||
+        !(_feeds.currentState?.handleKey(event) ?? false)) {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final pages = IndexedStack(
+      index: _index,
+      children: [
+        FeedsPage(key: _feeds),
+        LibraryPage(key: _library),
+        SearchPage(key: _search),
+        SettingsPage(
+          onFeedsChanged: () => _feeds.currentState?.accountChanged(),
+          onLibraryChanged: () => _library.currentState?.load(),
+        ),
+      ],
+    );
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _key,
+      child: Scaffold(
+        body: SafeArea(
+          child: wide
+              ? Row(
+                  children: [
+                    NavigationRail(
+                      selectedIndex: _index,
+                      onDestinationSelected: _go,
+                      labelType: NavigationRailLabelType.all,
+                      destinations: [
+                        for (final (icon, label) in _pages)
+                          NavigationRailDestination(
+                            icon: Icon(icon),
+                            label: Text(label),
+                          ),
+                      ],
+                    ),
+                    const VerticalDivider(
+                      width: borderWidth,
+                      thickness: borderWidth,
+                    ),
+                    Expanded(child: pages),
+                  ],
+                )
+              : pages,
+        ),
+        bottomNavigationBar: wide
+            ? null
+            : NavigationBar(
+                selectedIndex: _index,
+                onDestinationSelected: _go,
+                destinations: [
+                  for (final (icon, label) in _pages)
+                    NavigationDestination(icon: Icon(icon), label: label),
+                ],
+              ),
+      ),
+    );
+  }
+}

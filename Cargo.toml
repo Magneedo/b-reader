@@ -1,0 +1,30 @@
+[package]
+name = "breader-core"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+dom_query = "0.29"
+dom_smoothie = "0.19"
+encoding_rs = "0.8"
+mobi = "0.8"
+mupdf = { version = "0.8", default-features = false, features = ["xps", "svg", "img", "html", "epub", "base14-fonts"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+roxmltree = "0.21"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sevenz-rust2 = { version = "0.25", default-features = false }
+tar = { version = "0.4", default-features = false }
+unrar = "0.5"
+ureq = "3"
+url = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

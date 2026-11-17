@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=B-Reader
+Comment=Read feeds, books, PDFs and comics
+Exec=breader %f
+Icon=xyz.brendynmarroquin.breader
+Terminal=false
+Categories=Office;Viewer;
+StartupWMClass=xyz.brendynmarroquin.breader
+MimeType=application/epub+zip;application/pdf;application/oxps;application/vnd.ms-xpsdocument;application/x-mobipocket-ebook;application/vnd.amazon.ebook;application/x-fictionbook+xml;application/vnd.comicbook+zip;application/vnd.comicbook-rar;
