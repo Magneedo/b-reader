@@ -11,6 +11,7 @@ import 'reader/common.dart';
 import 'search.dart';
 import 'settings.dart';
 import 'theme.dart';
+import 'ui_scale.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -19,6 +20,7 @@ Future<void> main(List<String> args) async {
     'cache': (await getApplicationCacheDirectory()).path,
   });
   await prefs.load();
+  await loadUiScale();
   squareCorners.value = (await getSetting('square')) == '1';
   runApp(App(open: args.firstOrNull));
 }
@@ -35,6 +37,10 @@ class App extends StatelessWidget {
       title: 'B-Reader',
       debugShowCheckedModeBanner: false,
       theme: dwlTheme(showFocusOutline: true, squareCorners: square),
+      builder: (context, child) => CallbackShortcuts(
+        bindings: uiScaleShortcuts,
+        child: UiScaled(child: child ?? const SizedBox.shrink()),
+      ),
       home: Shell(open: open),
     ),
   );
@@ -131,7 +137,7 @@ class _ShellState extends State<Shell> {
     if (ModalRoute.of(context)?.isCurrent != true) {
       return KeyEventResult.ignored;
     }
-    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    if (event is KeyUpEvent || modifierHeld) return KeyEventResult.ignored;
     final key = event.logicalKey;
     if (isTyping) {
       // Escape leaves a search field, back to the page's shortcuts.
@@ -161,6 +167,7 @@ class _ShellState extends State<Shell> {
         ('1  2  3  4', 'Feeds, Library, Search, Settings'),
         ('/', 'Search this page'),
         ('Esc', 'Leave the search field'),
+        ('Ctrl+=  Ctrl+-  Ctrl+0', 'UI scale: larger, smaller, 100%'),
         if (_index == 0) ...FeedsPageState.keyHelp,
         if (_index == 1) ...const [
           ('Arrows, Enter', 'Choose and open a book'),

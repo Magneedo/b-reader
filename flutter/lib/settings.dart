@@ -7,6 +7,7 @@ import 'bridge.dart';
 import 'feeds.dart';
 import 'reader/common.dart';
 import 'theme.dart';
+import 'ui_scale.dart';
 
 class SettingsPage extends StatefulWidget {
   /// Told when an account or server changes, so the other pages reload.
@@ -104,6 +105,25 @@ class SettingsPageState extends State<SettingsPage> {
     widget.onFeedsChanged();
   }
 
+  Future<void> _pickUiScale() async {
+    final value = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('UI scale'),
+        children: [
+          for (final percent in uiScaleSteps)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, percent),
+              child: Text(
+                percent == uiScale.value ? '$percent%  ✓' : '$percent%',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (value != null) await setUiScale(value);
+  }
+
   Future<void> _pickExport() async {
     final dir = await FilePicker.platform.getDirectoryPath(
       dialogTitle: 'Folder for highlight notes',
@@ -141,6 +161,32 @@ class SettingsPageState extends State<SettingsPage> {
           ],
         ),
       ),
+    );
+    // A label with its controls beside it, or above them when the card is
+    // narrow (a phone, or a large UI scale): nothing runs off the edge.
+    Widget setting(Widget label, List<Widget> controls) => LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 440;
+        final wrap = Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: wide ? WrapAlignment.end : WrapAlignment.start,
+          children: controls,
+        );
+        if (wide) {
+          return Row(
+            children: [
+              Expanded(child: label),
+              const SizedBox(width: 8),
+              wrap,
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [label, const SizedBox(height: 8), wrap],
+        );
+      },
     );
     return Align(
       alignment: Alignment.topCenter,
@@ -216,42 +262,56 @@ class SettingsPageState extends State<SettingsPage> {
             ]),
             section('Appearance', [
               ValueListenableBuilder(
-                valueListenable: squareCorners,
-                builder: (context, square, _) => Row(
-                  children: [
-                    const Expanded(child: Text('Corners')),
-                    SegmentedButton<bool>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: false, label: Text('Rounded')),
-                        ButtonSegment(value: true, label: Text('Square')),
-                      ],
-                      selected: {square},
-                      onSelectionChanged: (s) {
-                        squareCorners.value = s.first;
-                        setSetting('square', s.first ? '1' : '0');
-                      },
+                valueListenable: uiScale,
+                builder: (context, percent, _) => setting(
+                  const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('UI scale'),
+                      Text(
+                        'Ctrl+=  Ctrl+-  Ctrl+0',
+                        style: TextStyle(fontSize: 12, color: paletteDim),
+                      ),
+                    ],
+                  ),
+                  [
+                    OutlinedButton(
+                      onPressed: _pickUiScale,
+                      child: Text('$percent%'),
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text('Reading: theme, font, spacing and layout'),
-                  ),
-                  OutlinedButton(
-                    onPressed: () => showReaderSettings(context, flow: true),
-                    child: const Text('Books'),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: () => showReaderSettings(context, flow: false),
-                    child: const Text('PDF and comics'),
-                  ),
-                ],
+              ValueListenableBuilder(
+                valueListenable: squareCorners,
+                builder: (context, square, _) =>
+                    setting(const Text('Corners'), [
+                      SegmentedButton<bool>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(value: false, label: Text('Rounded')),
+                          ButtonSegment(value: true, label: Text('Square')),
+                        ],
+                        selected: {square},
+                        onSelectionChanged: (s) {
+                          squareCorners.value = s.first;
+                          setSetting('square', s.first ? '1' : '0');
+                        },
+                      ),
+                    ]),
               ),
+              const SizedBox(height: 12),
+              setting(const Text('Reading: theme, font, spacing and layout'), [
+                OutlinedButton(
+                  onPressed: () => showReaderSettings(context, flow: true),
+                  child: const Text('Books'),
+                ),
+                OutlinedButton(
+                  onPressed: () => showReaderSettings(context, flow: false),
+                  child: const Text('PDF and comics'),
+                ),
+              ]),
             ]),
             if (!Platform.isIOS)
               section('Highlights', [

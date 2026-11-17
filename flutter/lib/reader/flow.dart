@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../bridge.dart';
 import '../theme.dart';
+import '../ui_scale.dart';
 import 'common.dart';
 
 // Span flags, as in src/html.rs.
@@ -985,7 +986,7 @@ class _FlowReaderState extends State<FlowReader> {
   ];
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
-    if (ModalRoute.of(context)?.isCurrent != true || isTyping) {
+    if (ModalRoute.of(context)?.isCurrent != true || isTyping || modifierHeld) {
       return KeyEventResult.ignored;
     }
     if (event is KeyUpEvent) return KeyEventResult.ignored;

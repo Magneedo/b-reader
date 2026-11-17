@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../bridge.dart';
 import '../theme.dart';
+import '../ui_scale.dart';
 import 'common.dart';
 
 /// One line of a PDF page's text, for selection: `x[i]` is the left edge of
@@ -786,7 +787,7 @@ class _PagedReaderState extends State<PagedReader> {
   ];
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
-    if (ModalRoute.of(context)?.isCurrent != true || isTyping) {
+    if (ModalRoute.of(context)?.isCurrent != true || isTyping || modifierHeld) {
       return KeyEventResult.ignored;
     }
     if (event is KeyUpEvent) return KeyEventResult.ignored;
