@@ -251,7 +251,6 @@ class FeedsPageState extends State<FeedsPage> {
     ('r', 'Sync'),
     ('Shift+A', 'Mark all read'),
     ('u  a  f', 'Show unread / all / starred'),
-    ('/', 'Search'),
   ];
 
   /// Page shortcuts, from the shell. Returns whether the key was used.
@@ -509,6 +508,7 @@ class FeedsPageState extends State<FeedsPage> {
                   if (!wide)
                     Builder(
                       builder: (context) => IconButton(
+                        tooltip: 'Feeds',
                         onPressed: () => Scaffold.of(context).openDrawer(),
                         icon: const Icon(Icons.menu),
                       ),
@@ -537,6 +537,7 @@ class FeedsPageState extends State<FeedsPage> {
                       ),
                     ),
                   IconButton(
+                    tooltip: 'Mark all read (Shift+A)',
                     onPressed: _readAll,
                     icon: const Icon(Icons.done_all),
                   ),
@@ -549,6 +550,7 @@ class FeedsPageState extends State<FeedsPage> {
                           ),
                         )
                       : IconButton(
+                          tooltip: 'Sync (r)',
                           onPressed: sync,
                           icon: const Icon(Icons.sync),
                         ),
@@ -575,7 +577,7 @@ class FeedsPageState extends State<FeedsPage> {
                   alignment: Alignment.centerLeft,
                   child: Text(
                     [
-                      if (_syncError != null) 'Offline: $_syncError.',
+                      if (_syncError != null) 'Not synced: $_syncError.',
                       if (_pending > 0) '$_pending changes waiting to sync.',
                     ].join(' '),
                     style: const TextStyle(fontSize: 12, color: paletteDim),
@@ -750,7 +752,11 @@ class _ArticleReaderState extends State<ArticleReader> {
       if (article['error'] != null) {
         toast(context, 'Full text: ${article['error']}');
       }
-      if (row['read'] != true) {
+      // The stored article is the truth; the row may be stale or, from
+      // search, only know the id.
+      row['starred'] = article['starred'];
+      row['feed'] = article['feed'];
+      if (article['read'] != true) {
         row['read'] = true;
         await core('article_mark', {
           'ids': [row['id']],
@@ -809,10 +815,31 @@ class _ArticleReaderState extends State<ArticleReader> {
   Widget build(BuildContext context) {
     final a = _article;
     if (a == null) {
-      return Scaffold(
-        backgroundColor: prefs.paper,
-        appBar: _error == null ? null : AppBar(),
-        body: Center(child: _error == null ? const SizedBox() : Text(_error!)),
+      // Full text from a slow site can take a while: keep a way back.
+      void close() => Navigator.maybePop(context);
+      return CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): close,
+          const SingleActivator(LogicalKeyboardKey.keyQ): close,
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            backgroundColor: prefs.paper,
+            appBar: AppBar(
+              title: Text(
+                '${_row['title'] ?? ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            body: Center(
+              child: _error == null
+                  ? const CircularProgressIndicator()
+                  : Text(_error!),
+            ),
+          ),
+        ),
       );
     }
     // The heading and byline are part of the text, so they scroll with it.
@@ -846,28 +873,27 @@ class _ArticleReaderState extends State<ArticleReader> {
       source: ArticleSource(a['id'], a['title'], chapter),
       scroll: true,
       actions: [
-        IconButton(
-          onPressed: () => _step(-1),
-          icon: const Icon(Icons.keyboard_arrow_up),
+        ReaderAction(
+          Icons.keyboard_arrow_up,
+          'Previous article',
+          () => _step(-1),
         ),
-        IconButton(
-          onPressed: () => _step(1),
-          icon: const Icon(Icons.keyboard_arrow_down),
+        ReaderAction(Icons.keyboard_arrow_down, 'Next article', () => _step(1)),
+        ReaderAction(
+          Icons.star_border,
+          'Star',
+          _star,
+          selectedIcon: Icons.star,
+          selected: _row['starred'] == true,
         ),
-        IconButton(
-          onPressed: _star,
-          icon: Icon(_row['starred'] == true ? Icons.star : Icons.star_border),
+        ReaderAction(
+          Icons.article_outlined,
+          'Full text from the site',
+          () => _load(full: !_full),
+          selectedIcon: Icons.article,
+          selected: _full,
         ),
-        IconButton(
-          onPressed: () => _load(full: !_full),
-          isSelected: _full,
-          icon: const Icon(Icons.article_outlined),
-          selectedIcon: const Icon(Icons.article),
-        ),
-        IconButton(
-          onPressed: _browser,
-          icon: const Icon(Icons.open_in_browser),
-        ),
+        ReaderAction(Icons.open_in_browser, 'Open in the browser', _browser),
       ],
       keys: {
         LogicalKeyboardKey.keyN: () => _step(1),

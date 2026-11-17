@@ -180,6 +180,33 @@ Future<void> deleteMark(Mark mark) async {
   exportMarks();
 }
 
+/// A mark with a note asks before it goes: the note goes with it.
+Future<bool> confirmDelete(BuildContext context, Mark mark) async {
+  if (mark.note.trim().isEmpty) return true;
+  final sure = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      content: Text(
+        mark.kind == 'bookmark'
+            ? 'Delete this bookmark and its note?'
+            : 'Delete this highlight and its note?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  return sure == true;
+}
+
 Future<void> setNote(Mark mark, String note) async {
   mark.note = note;
   await core('mark_note', {'id': mark.id, 'note': note});
@@ -332,6 +359,7 @@ Future<Mark?> showMarks(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
+                        tooltip: 'Note',
                         icon: const Icon(Icons.edit_note),
                         onPressed: () async {
                           final note = await askText(
@@ -346,8 +374,10 @@ Future<Mark?> showMarks(
                         },
                       ),
                       IconButton(
+                        tooltip: 'Delete',
                         icon: const Icon(Icons.delete_outline),
                         onPressed: () async {
+                          if (!await confirmDelete(context, mark)) return;
                           await deleteMark(mark);
                           marks.remove(mark);
                           changed();
@@ -370,28 +400,44 @@ class SelectionBar extends StatelessWidget {
   const SelectionBar(this.onAction, {super.key, this.canCopy = true});
 
   @override
-  Widget build(BuildContext context) => Card(
-    color: paletteAccent,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final (action, icon, label) in [
-            ('highlight', Icons.border_color, 'Highlight'),
-            ('note', Icons.edit_note, 'Note'),
-            if (canCopy) ('copy', Icons.copy, 'Copy'),
-            ('clear', Icons.close, 'Cancel'),
-          ])
-            TextButton.icon(
-              onPressed: () => onAction(action),
-              icon: Icon(icon, size: 18),
-              label: Text(label),
+  Widget build(BuildContext context) {
+    final actions = [
+      ('highlight', Icons.border_color, 'Highlight'),
+      ('note', Icons.edit_note, 'Note'),
+      if (canCopy) ('copy', Icons.copy, 'Copy'),
+      ('clear', Icons.close, 'Cancel'),
+    ];
+    return LayoutBuilder(
+      // Labels while they fit (about 110 pixels each), icons alone on narrow
+      // screens, every action still a full-size target.
+      builder: (context, constraints) {
+        final labels = constraints.maxWidth >= actions.length * 110 + 24;
+        return Card(
+          color: paletteAccent,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (action, icon, label) in actions)
+                  labels
+                      ? TextButton.icon(
+                          onPressed: () => onAction(action),
+                          icon: Icon(icon, size: 18),
+                          label: Text(label),
+                        )
+                      : IconButton(
+                          tooltip: label,
+                          onPressed: () => onAction(action),
+                          icon: Icon(icon, size: 20),
+                        ),
+              ],
             ),
-        ],
-      ),
-    ),
-  );
+          ),
+        );
+      },
+    );
+  }
 }
 
 /// Acts on a selection: saves a highlight (asking for a note first if
@@ -418,12 +464,31 @@ Future<Mark?> actOnSelection(
   return null;
 }
 
+/// A top-bar button. Its label is the tooltip, and the menu entry when the
+/// bar is too narrow for every button.
+class ReaderAction {
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+  final IconData? selectedIcon;
+  final bool selected;
+  const ReaderAction(
+    this.icon,
+    this.label,
+    this.onPressed, {
+    this.selectedIcon,
+    this.selected = false,
+  });
+
+  IconData get shown => selected ? selectedIcon ?? icon : icon;
+}
+
 /// The frame every reader shares: the content on its paper, with a top bar
 /// (back, title, actions) and a bottom bar that hide together.
 class ReaderFrame extends StatelessWidget {
   final String title;
   final bool chrome;
-  final List<Widget> actions;
+  final List<ReaderAction> actions;
   final Widget body;
 
   /// Shown in the bottom bar: usually a progress slider.
@@ -477,19 +542,53 @@ class ReaderFrame extends StatelessWidget {
                   shape: const Border(
                     bottom: BorderSide(color: paletteLine, width: borderWidth),
                   ),
-                  child: Row(
-                    children: [
-                      const BackButton(),
-                      Expanded(
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ),
-                      ...actions,
-                    ],
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      // Back, at least 96 pixels of title, then as many
+                      // buttons as fit; the rest go in a menu.
+                      const button = 48.0;
+                      var fit = ((constraints.maxWidth - button - 96) ~/ button)
+                          .clamp(0, actions.length);
+                      if (fit < actions.length) fit = (fit - 1).clamp(0, fit);
+                      final rest = actions.sublist(fit);
+                      return Row(
+                        children: [
+                          const BackButton(),
+                          Expanded(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
+                          for (final a in actions.take(fit))
+                            IconButton(
+                              tooltip: a.label,
+                              onPressed: a.onPressed,
+                              isSelected: a.selected,
+                              icon: Icon(a.icon),
+                              selectedIcon: Icon(a.selectedIcon ?? a.icon),
+                            ),
+                          if (rest.isNotEmpty)
+                            PopupMenuButton<ReaderAction>(
+                              tooltip: 'More',
+                              onSelected: (a) => a.onPressed(),
+                              itemBuilder: (context) => [
+                                for (final a in rest)
+                                  PopupMenuItem(
+                                    value: a,
+                                    child: ListTile(
+                                      leading: Icon(a.shown),
+                                      title: Text(a.label),
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),

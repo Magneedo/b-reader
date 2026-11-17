@@ -660,6 +660,7 @@ class _PagedReaderState extends State<PagedReader> {
       case 'copy':
         await Clipboard.setData(ClipboardData(text: mark.text));
       case 'delete':
+        if (!await confirmDelete(context, mark)) break;
         await deleteMark(mark);
         _marks.remove(mark);
     }
@@ -671,6 +672,7 @@ class _PagedReaderState extends State<PagedReader> {
         .where((m) => m.kind == 'bookmark' && m.pos['p'] == _page)
         .firstOrNull;
     if (here != null) {
+      if (!await confirmDelete(context, here) || !mounted) return;
       await deleteMark(here);
       _marks.remove(here);
       if (mounted) toast(context, 'Bookmark removed');
@@ -931,29 +933,22 @@ class _PagedReaderState extends State<PagedReader> {
           if (_hits.isNotEmpty) 'Match ${_hit + 1} of ${_hits.length}',
         ].join('  ·  '),
         actions: [
-          if (pdf)
-            IconButton(onPressed: _search, icon: const Icon(Icons.search)),
-          if (_toc.isNotEmpty)
-            IconButton(onPressed: _showToc, icon: const Icon(Icons.toc)),
-          IconButton(
-            onPressed: _bookmark,
-            icon: const Icon(Icons.bookmark_add_outlined),
+          if (pdf) ReaderAction(Icons.search, 'Search', _search),
+          if (_toc.isNotEmpty) ReaderAction(Icons.toc, 'Contents', _showToc),
+          ReaderAction(Icons.bookmark_add_outlined, 'Bookmark', _bookmark),
+          ReaderAction(
+            Icons.bookmarks_outlined,
+            'Highlights and bookmarks',
+            _showMarks,
           ),
-          IconButton(
-            onPressed: _showMarks,
-            icon: const Icon(Icons.bookmarks_outlined),
-          ),
-          IconButton(
-            onPressed: () {
-              setState(() => _rtl = !_rtl);
-              _moved();
-            },
-            isSelected: _rtl,
-            icon: const Icon(Icons.format_textdirection_r_to_l),
-          ),
-          IconButton(
-            onPressed: () => showReaderSettings(context, flow: false),
-            icon: const Icon(Icons.tune),
+          ReaderAction(Icons.format_textdirection_r_to_l, 'Right to left', () {
+            setState(() => _rtl = !_rtl);
+            _moved();
+          }, selected: _rtl),
+          ReaderAction(
+            Icons.tune,
+            'Page settings',
+            () => showReaderSettings(context, flow: false),
           ),
         ],
         bottom: count < 2

@@ -23,9 +23,11 @@ pub fn clean(e: ureq::Error) -> anyhow::Error {
     match e {
         ureq::Error::StatusCode(code) => anyhow::anyhow!("the server answered {code}"),
         ureq::Error::Timeout(_) => anyhow::anyhow!("the server took too long"),
-        ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => {
-            anyhow::anyhow!("no connection")
-        }
+        ureq::Error::Io(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectProxyFailed(_) => anyhow::anyhow!("no connection"),
+        ureq::Error::BodyExceedsLimit(_) => anyhow::anyhow!("the server sent too much"),
         _ => anyhow::anyhow!("request failed"),
     }
 }

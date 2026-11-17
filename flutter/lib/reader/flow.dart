@@ -204,7 +204,7 @@ class FlowReader extends StatefulWidget {
   onPosition;
 
   /// Extra buttons for the top bar and extra shortcuts (articles use both).
-  final List<Widget> actions;
+  final List<ReaderAction> actions;
   final Map<LogicalKeyboardKey, VoidCallback> keys;
   final List<(String, String)> keyHelp;
 
@@ -240,6 +240,10 @@ class _FlowReaderState extends State<FlowReader> {
 
   /// Set while opening a chapter at its end or at a fraction of it.
   double? _openAt;
+
+  /// Whether the opening position has been shown. Before that `_c` and `_at`
+  /// are placeholders, and saving them would lose the saved place.
+  bool _placed = false;
 
   final _images = <String, ui.Image?>{};
   List<_Laid> _laid = [];
@@ -569,6 +573,7 @@ class _FlowReaderState extends State<FlowReader> {
           ? (fraction * _pages.length).floor().clamp(0, _pages.length - 1)
           : _pageOf(_at);
       if (fraction != null) _atFromPage();
+      _placed = true;
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!_scroll.hasClients) return;
@@ -585,6 +590,7 @@ class _FlowReaderState extends State<FlowReader> {
               .dy;
         }
         _scroll.jumpTo(y.clamp(0, max));
+        _placed = true;
       });
     }
   }
@@ -606,6 +612,7 @@ class _FlowReaderState extends State<FlowReader> {
         ? 0
         : text.getPositionForOffset(Offset(0, y - frag.y + 1)).offset;
     _at = (b: frag.b, o: o);
+    _placed = true;
     final max = _scroll.position.maxScrollExtent;
     _scrollFraction = max <= 0 ? 1 : (_scroll.offset / max).clamp(0, 1);
     _moved();
@@ -640,8 +647,10 @@ class _FlowReaderState extends State<FlowReader> {
     _saving = Timer(const Duration(milliseconds: 600), _save);
   }
 
-  void _save() =>
-      widget.onPosition?.call({'c': _c, 'b': _at.b, 'o': _at.o}, _progress);
+  void _save() {
+    if (!_placed) return;
+    widget.onPosition?.call({'c': _c, 'b': _at.b, 'o': _at.o}, _progress);
+  }
 
   // ---- moving ----
 
@@ -851,6 +860,7 @@ class _FlowReaderState extends State<FlowReader> {
       case 'copy':
         await Clipboard.setData(ClipboardData(text: mark.text));
       case 'delete':
+        if (!await confirmDelete(context, mark)) break;
         await deleteMark(mark);
         _marks.remove(mark);
     }
@@ -885,6 +895,7 @@ class _FlowReaderState extends State<FlowReader> {
         )
         .firstOrNull;
     if (here != null) {
+      if (!await confirmDelete(context, here) || !mounted) return;
       await deleteMark(here);
       _marks.remove(here);
       if (mounted) toast(context, 'Bookmark removed');
@@ -1082,20 +1093,19 @@ class _FlowReaderState extends State<FlowReader> {
         status: _status,
         actions: [
           ...widget.actions,
-          IconButton(onPressed: _search, icon: const Icon(Icons.search)),
+          ReaderAction(Icons.search, 'Search', _search),
           if (source.toc.isNotEmpty)
-            IconButton(onPressed: _showToc, icon: const Icon(Icons.toc)),
-          IconButton(
-            onPressed: _bookmark,
-            icon: const Icon(Icons.bookmark_add_outlined),
+            ReaderAction(Icons.toc, 'Contents', _showToc),
+          ReaderAction(Icons.bookmark_add_outlined, 'Bookmark', _bookmark),
+          ReaderAction(
+            Icons.bookmarks_outlined,
+            'Highlights and bookmarks',
+            _showMarks,
           ),
-          IconButton(
-            onPressed: _showMarks,
-            icon: const Icon(Icons.bookmarks_outlined),
-          ),
-          IconButton(
-            onPressed: () => showReaderSettings(context, flow: true),
-            icon: const Icon(Icons.text_format),
+          ReaderAction(
+            Icons.text_format,
+            'Reading settings',
+            () => showReaderSettings(context, flow: true),
           ),
         ],
         bottom: source.lens.length < 2
@@ -1132,8 +1142,10 @@ class _FlowReaderState extends State<FlowReader> {
             : LayoutBuilder(
                 builder: (context, constraints) {
                   final size = constraints.biggest;
+                  // Numbers, not '$size': release builds strip dart:ui's
+                  // toString, so every Size would read the same.
                   final key =
-                      '$size ${prefs.font} ${prefs.size} ${prefs.lineHeight} ${prefs.margin} ${prefs.justify} ${prefs.theme}';
+                      '${size.width} ${size.height} ${prefs.font} ${prefs.size} ${prefs.lineHeight} ${prefs.margin} ${prefs.justify} ${prefs.theme}';
                   final relaid = key != _laidFor;
                   if (relaid) {
                     _layout(size);

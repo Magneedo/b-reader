@@ -18,16 +18,16 @@ class SettingsPage extends StatefulWidget {
   });
 
   @override
-  State<SettingsPage> createState() => _SettingsPageState();
+  State<SettingsPage> createState() => SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class SettingsPageState extends State<SettingsPage> {
   String? _feedsUser, _feedsUrl;
   final _opdsUrl = TextEditingController(),
       _opdsUser = TextEditingController(),
       _opdsPassword = TextEditingController();
   String _exportDir = '';
-  bool _loaded = false;
+  bool _loaded = false, _syncing = false;
 
   @override
   void initState() {
@@ -35,11 +35,22 @@ class _SettingsPageState extends State<SettingsPage> {
     _load();
   }
 
-  Future<void> _load() async {
+  /// The FreshRSS account can change on the Feeds page; Settings asks again
+  /// each time it is shown. Unsaved book-server fields stay as typed.
+  Future<void> reloadAccount() async {
+    await _loadAccount();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadAccount() async {
     _feedsUser = await getSetting('feeds_user');
     _feedsUrl = (await getSetting('feeds_auth')) == null
         ? null
         : await getSetting('feeds_url');
+  }
+
+  Future<void> _load() async {
+    await _loadAccount();
     _opdsUrl.text = await getSetting('opds_url') ?? '';
     _opdsUser.text = await getSetting('opds_user') ?? '';
     _opdsPassword.text = await getSetting('opds_password') ?? '';
@@ -48,10 +59,11 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _saveServer() async {
-    await setSetting('opds_url', _opdsUrl.text.trim());
-    await setSetting('opds_user', _opdsUser.text.trim());
-    await setSetting('opds_password', _opdsPassword.text);
+    setState(() => _syncing = true);
     try {
+      await setSetting('opds_url', _opdsUrl.text.trim());
+      await setSetting('opds_user', _opdsUser.text.trim());
+      await setSetting('opds_password', _opdsPassword.text);
       final result = await core('library_sync');
       if (mounted) {
         toast(
@@ -61,6 +73,8 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     } catch (e) {
       if (mounted) toast(context, 'Could not read the catalog: $e');
+    } finally {
+      if (mounted) setState(() => _syncing = false);
     }
     widget.onLibraryChanged();
   }
@@ -86,7 +100,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
     if (sure != true) return;
     await core('feeds_logout');
-    await _load();
+    await reloadAccount();
     widget.onFeedsChanged();
   }
 
@@ -139,7 +153,7 @@ class _SettingsPageState extends State<SettingsPage> {
               if (_feedsUrl == null)
                 FeedsSignIn(
                   onDone: () async {
-                    await _load();
+                    await reloadAccount();
                     widget.onFeedsChanged();
                   },
                 )
@@ -195,8 +209,8 @@ class _SettingsPageState extends State<SettingsPage> {
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton(
-                  onPressed: _saveServer,
-                  child: const Text('Save and sync'),
+                  onPressed: _syncing ? null : _saveServer,
+                  child: Text(_syncing ? 'Syncing…' : 'Save and sync'),
                 ),
               ),
             ]),

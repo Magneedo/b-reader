@@ -287,10 +287,37 @@ class LibraryPageState extends State<LibraryPage> {
       case 'download':
         await _download(book);
       case 'remove':
+        if (!remote && !await _sureToRemove(book)) return;
         await core('book_remove', {'id': book['id']});
         _covers.remove(book['id']);
         await load();
     }
+  }
+
+  /// A local book leaves the library only when asked twice: on iOS its
+  /// file is B-Reader's own copy and goes with it.
+  Future<bool> _sureToRemove(Map<String, dynamic> book) async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        content: Text(
+          Platform.isIOS
+              ? 'Remove “${book['title']}” from the library? B-Reader deletes its copy of the file.'
+              : 'Remove “${book['title']}” from the library? The file itself is not deleted; its highlights and notes are kept for export.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    return sure == true;
   }
 
   void focusSearch() => _searchFocus.requestFocus();
@@ -333,7 +360,7 @@ class LibraryPageState extends State<LibraryPage> {
                 },
               ),
               PopupMenuButton<String>(
-                tooltip: '',
+                tooltip: 'Sort',
                 icon: const Icon(Icons.sort),
                 initialValue: _sort,
                 onSelected: (s) {
@@ -347,11 +374,13 @@ class LibraryPageState extends State<LibraryPage> {
                 ],
               ),
               IconButton(
+                tooltip: 'Add files',
                 onPressed: _add,
                 icon: const Icon(Icons.note_add_outlined),
               ),
               if (!Platform.isIOS)
                 IconButton(
+                  tooltip: 'Add a folder of pictures as a comic',
                   onPressed: () => _add(folder: true),
                   icon: const Icon(Icons.create_new_folder_outlined),
                 ),
@@ -363,7 +392,11 @@ class LibraryPageState extends State<LibraryPage> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     )
-                  : IconButton(onPressed: sync, icon: const Icon(Icons.sync)),
+                  : IconButton(
+                      tooltip: 'Sync with the book server (r)',
+                      onPressed: sync,
+                      icon: const Icon(Icons.sync),
+                    ),
             ],
           ),
         ),

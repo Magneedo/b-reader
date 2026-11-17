@@ -62,7 +62,7 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
             .open(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     }
-    let db = Connection::open(path)?;
+    let mut db = Connection::open(path)?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version == 0 {
@@ -90,6 +90,33 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
             CREATE INDEX articles_published ON articles(published DESC, id DESC);
             PRAGMA user_version=2; COMMIT;")?;
     }
+    if version < 3 {
+        // Highlights, covers and downloads are keyed by book id, so an id is
+        // never handed out twice, not even one an older version deleted.
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE books_v3(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, remote TEXT UNIQUE, title TEXT NOT NULL, author TEXT NOT NULL,
+                description TEXT NOT NULL, series TEXT NOT NULL, links TEXT NOT NULL, cover TEXT NOT NULL,
+                path TEXT, added INTEGER NOT NULL, opened INTEGER NOT NULL DEFAULT 0,
+                progress REAL NOT NULL DEFAULT 0, position TEXT);
+             INSERT INTO books_v3 SELECT id, remote, title, author, description, series, links, cover,
+                path, added, opened, progress, position FROM books;
+             DROP TABLE books;
+             ALTER TABLE books_v3 RENAME TO books;
+             DELETE FROM sqlite_sequence WHERE name = 'books';",
+        )?;
+        tx.execute(
+            "INSERT INTO sqlite_sequence(name, seq) SELECT 'books', max(
+                (SELECT coalesce(max(id), 0) FROM books),
+                (SELECT coalesce(max(CAST(substr(doc, 2) AS INTEGER)), 0) FROM marks WHERE doc GLOB 'b[0-9]*'),
+                (SELECT coalesce(max(CAST(substr(doc, 2) AS INTEGER)), 0) FROM mark_documents WHERE doc GLOB 'b[0-9]*'),
+                ?1)",
+            [max_file_id(Path::new(data))],
+        )?;
+        tx.pragma_update(None, "user_version", 3)?;
+        tx.commit()?;
+    }
     db.execute(
         "INSERT OR IGNORE INTO settings VALUES ('export_owner', lower(hex(randomblob(16))))",
         [],
@@ -100,6 +127,25 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
         cache: cache.into(),
     });
     Ok(())
+}
+
+/// The largest book id named by a cover or download file left on disk.
+fn max_file_id(data: &Path) -> i64 {
+    ["covers", "books"]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(data.join(dir)).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            name.trim_start_matches('.')
+                .split('.')
+                .next()?
+                .parse::<i64>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn state() -> &'static State {

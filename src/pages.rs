@@ -22,12 +22,18 @@ fn engine<T: Send + 'static>(
     static QUEUE: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
-        std::thread::spawn(move || {
-            let mut docs = Docs::new();
-            for job in rx {
-                job(&mut docs);
-            }
-        });
+        // A large stack: MuPDF and its Rust wrapper walk some structures
+        // (outlines) recursively. It is reserved, not used, until needed.
+        std::thread::Builder::new()
+            .name("pages".into())
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut docs = Docs::new();
+                for job in rx {
+                    job(&mut docs);
+                }
+            })
+            .expect("page engine thread");
         Mutex::new(tx)
     });
     let (tx, rx) = channel();
@@ -62,6 +68,42 @@ fn load(path: &Path) -> Result<Document> {
     Ok(doc)
 }
 
+/// Outlines deeper than this are left out: the wrapper converts them
+/// recursively, and a hostile file nests thousands of levels.
+const MAX_OUTLINE_DEPTH: usize = 64;
+const MAX_OUTLINE_ITEMS: usize = 100_000;
+
+/// Whether a PDF's outline is too deep or too large to load, found by an
+/// iterative walk of the outline objects themselves.
+fn outline_too_big(path: &Path) -> bool {
+    if crate::book::extension(path) != "pdf" {
+        return false;
+    }
+    let walk = || -> Result<bool> {
+        let pdf = mupdf::pdf::PdfDocument::open(path.to_str().context("bad path")?)?;
+        let Some(outlines) = pdf.catalog()?.get_dict("Outlines")? else {
+            return Ok(false);
+        };
+        let mut stack = vec![(outlines.get_dict("First")?, 1)];
+        let mut seen = std::collections::HashSet::new();
+        let mut items = 0;
+        while let Some((node, depth)) = stack.pop() {
+            let Some(node) = node else { continue };
+            if node.is_indirect()? && !seen.insert(node.as_indirect()?) {
+                continue;
+            }
+            items += 1;
+            if depth > MAX_OUTLINE_DEPTH || items > MAX_OUTLINE_ITEMS {
+                return Ok(true);
+            }
+            stack.push((node.get_dict("Next")?, depth));
+            stack.push((node.get_dict("First")?, depth + 1));
+        }
+        Ok(false)
+    };
+    walk().unwrap_or(true)
+}
+
 fn flatten(outline: &[Outline], depth: usize, out: &mut Vec<Value>) {
     for item in outline {
         if let Some(dest) = &item.dest {
@@ -84,7 +126,9 @@ pub fn open(path: &Path) -> Result<Value> {
             bail!("the document has no pages");
         }
         let mut outline = vec![];
-        flatten(&doc.outlines().unwrap_or_default(), 0, &mut outline);
+        if !outline_too_big(&path) {
+            flatten(&doc.outlines().unwrap_or_default(), 0, &mut outline);
+        }
         let info = json!({
             "engine": "pages", "h": docs.len(), "sizes": sizes, "toc": outline,
             "title": doc.metadata(MetadataName::Title).unwrap_or_default(),
@@ -104,26 +148,34 @@ pub fn close(h: i64) -> Result<Value> {
     })
 }
 
-/// Title, author and a PNG of the first page, for the library.
-pub fn describe(path: &Path) -> Result<(String, String, Vec<u8>)> {
+/// Title, author and, when the first page draws, a PNG of it for the library.
+pub fn describe(path: &Path) -> Result<(String, String, Option<Vec<u8>>)> {
     let path = path.to_path_buf();
     engine(move |_| {
         let doc = load(&path)?;
-        let page = doc.load_page(0)?;
-        let bounds = page.bounds()?;
-        let scale = 400.0 / (bounds.x1 - bounds.x0).max(1.0);
-        let pixmap = page.to_pixmap(
-            &Matrix::new_scale(scale, scale),
-            &Colorspace::device_rgb(),
-            false,
-            true,
-        )?;
-        let mut png = vec![];
-        pixmap.write_to(&mut png, mupdf::ImageFormat::PNG)?;
+        let cover = (|| -> Result<Vec<u8>> {
+            let page = doc.load_page(0)?;
+            let b = page.bounds()?;
+            let (w, h) = (b.x1 - b.x0, b.y1 - b.y0);
+            if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+                bail!("the first page has no size");
+            }
+            // Within 400 × 600 pixels, whatever the page's shape.
+            let scale = (400.0 / w).min(600.0 / h);
+            let pixmap = page.to_pixmap(
+                &Matrix::new_scale(scale, scale),
+                &Colorspace::device_rgb(),
+                false,
+                true,
+            )?;
+            let mut png = vec![];
+            pixmap.write_to(&mut png, mupdf::ImageFormat::PNG)?;
+            Ok(png)
+        })();
         Ok((
             doc.metadata(MetadataName::Title).unwrap_or_default(),
             doc.metadata(MetadataName::Author).unwrap_or_default(),
-            png,
+            cover.ok(),
         ))
     })
 }
@@ -254,7 +306,7 @@ mod tests {
         assert_eq!(t["lines"][0]["x"].as_array().unwrap().len(), 12);
         let found = search(&json!({ "h": info["h"], "from": 0, "q": "world" })).unwrap();
         assert_eq!(found["hits"].as_array().unwrap().len(), 1);
-        assert_eq!(describe(&path).unwrap().2[1..4], *b"PNG");
+        assert_eq!(describe(&path).unwrap().2.unwrap()[1..4], *b"PNG");
         close(info["h"].as_i64().unwrap()).unwrap();
     }
 }

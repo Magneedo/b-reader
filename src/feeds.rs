@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use rusqlite::params;
@@ -20,6 +21,19 @@ const KEEP_READ: i64 = 30 * 86400;
 
 /// One sync or push at a time.
 static BUSY: Mutex<()> = Mutex::new(());
+/// One full-text pass at a time, outside `BUSY`.
+static FULL_TEXT: AtomicBool = AtomicBool::new(false);
+
+/// What the API's refusals mean to the person signing in or syncing.
+fn api_error(e: ureq::Error, refused: &str) -> anyhow::Error {
+    match e {
+        ureq::Error::StatusCode(401 | 403) => anyhow::anyhow!("{refused}"),
+        ureq::Error::StatusCode(503) => anyhow::anyhow!(
+            "the server's API is turned off; in FreshRSS, turn on Administration → Authentication → Allow API access"
+        ),
+        e => net::clean(e),
+    }
+}
 
 fn account() -> Result<(String, String)> {
     match (db::setting("feeds_url"), db::setting("feeds_auth")) {
@@ -45,12 +59,7 @@ pub fn login(url: &str, user: &str, password: &str) -> Result<Value> {
     let body = net::agent()
         .post(format!("{base}/accounts/ClientLogin"))
         .send_form([("Email", user), ("Passwd", password)])
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(401 | 403) => {
-                anyhow::anyhow!("wrong user name or API password")
-            }
-            e => net::clean(e),
-        })?
+        .map_err(|e| api_error(e, "wrong user name or API password"))?
         .body_mut()
         .read_to_string()
         .map_err(net::clean)?;
@@ -100,6 +109,8 @@ fn logout_locked() -> Result<Value> {
     Ok(json!({}))
 }
 
+const SIGN_IN_AGAIN: &str = "the server refused the sign-in; sign in again in Settings";
+
 fn get(path: &str, query: &[(&str, &str)]) -> Result<String> {
     let (base, auth) = account()?;
     net::agent()
@@ -107,7 +118,7 @@ fn get(path: &str, query: &[(&str, &str)]) -> Result<String> {
         .header("Authorization", format!("GoogleLogin auth={auth}"))
         .query_pairs(query.iter().copied())
         .call()
-        .map_err(net::clean)?
+        .map_err(|e| api_error(e, SIGN_IN_AGAIN))?
         .body_mut()
         .with_config()
         .limit(64 << 20)
@@ -121,7 +132,7 @@ fn post(path: &str, form: &[(&str, String)]) -> Result<String> {
         .post(format!("{base}/reader/api/0/{path}"))
         .header("Authorization", format!("GoogleLogin auth={auth}"))
         .send_form(form.iter().map(|(k, v)| (*k, v.as_str())))
-        .map_err(net::clean)?
+        .map_err(|e| api_error(e, SIGN_IN_AGAIN))?
         .body_mut()
         .with_config()
         .limit(256 << 20)
@@ -326,8 +337,28 @@ pub fn sync() -> Result<Value> {
         tx.commit()?;
     }
     db::set_setting("feeds_synced", &db::now().to_string())?;
+    drop(_busy);
 
     // Feeds set to "always full text": fetch what is new, so it reads offline.
+    // Website requests can take minutes; the sync answers first.
+    if !FULL_TEXT.swap(true, Ordering::AcqRel) {
+        crate::submit(|| {
+            struct Done;
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    FULL_TEXT.store(false, Ordering::Release);
+                }
+            }
+            let _done = Done;
+            let _ = fetch_wanted();
+        });
+    }
+    Ok(json!({ "added": added, "unread": unread.len() }))
+}
+
+/// Full text for up to 40 new unread articles of "always full text" feeds.
+/// A page that fails waits an hour before the next try.
+fn fetch_wanted() -> Result<()> {
     let wanted: Vec<(i64, String)> = {
         let db = db();
         let mut stmt = db.prepare(
@@ -338,8 +369,6 @@ pub fn sync() -> Result<Value> {
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?
     };
-    // Do not hold the account/sync mutex during full-text website requests.
-    drop(_busy);
     for (id, url) in wanted {
         if fetch_full(id, &url).is_err() {
             db().execute(
@@ -348,7 +377,7 @@ pub fn sync() -> Result<Value> {
             )?;
         }
     }
-    Ok(json!({ "added": added, "unread": unread.len() }))
+    Ok(())
 }
 
 /// Downloads the article's page and keeps its readable part.

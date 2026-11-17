@@ -18,7 +18,7 @@ fn is_comic(path: &Path) -> bool {
         )
 }
 
-fn cover_path(id: i64) -> Result<PathBuf> {
+pub(crate) fn cover_path(id: i64) -> Result<PathBuf> {
     let dir = db::data_dir().join("covers");
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join(id.to_string()))
@@ -81,14 +81,14 @@ pub fn import(path: &str) -> Result<Value> {
             Ok(flow) => (flow.title, flow.author, flow.description, flow.cover),
             Err(_) if extension == "epub" => {
                 book::validate_archive(path)?;
-                pages::describe(path).map(|(t, a, c)| (t, a, String::new(), Some(c)))?
+                pages::describe(path).map(|(t, a, c)| (t, a, String::new(), c))?
             }
             Err(e) => return Err(e),
         }
     } else {
         let (title, author, cover) =
             pages::describe(path).with_context(|| format!("cannot open .{extension} files"))?;
-        (title, author, String::new(), Some(cover))
+        (title, author, String::new(), cover)
     };
     let title = if title.trim().is_empty() {
         path.file_stem()
@@ -139,9 +139,15 @@ pub fn remove(id: i64) -> Result<Value> {
     if remote {
         db.execute("UPDATE books SET path = NULL WHERE id = ?", [id])?;
     } else {
+        // Highlights and notes stay, with the title for export, as when a
+        // catalog book disappears; book ids are never reused.
+        db.execute(
+            "INSERT OR REPLACE INTO mark_documents SELECT 'b' || id, title, author, '' FROM books
+             WHERE id = ?1 AND EXISTS (SELECT 1 FROM marks WHERE doc = 'b' || ?1)",
+            [id],
+        )?;
         db.execute("DELETE FROM books WHERE id = ?", [id])?;
         db.execute("DELETE FROM search_rows WHERE doc = ?", [format!("b{id}")])?;
-        db.execute("DELETE FROM marks WHERE doc = ?", [format!("b{id}")])?;
         let _ = std::fs::remove_file(cover_path(id)?);
     }
     Ok(json!({}))
@@ -371,8 +377,12 @@ pub fn export(dir: &str) -> Result<Value> {
         let doc = &group[0].0;
         let id = doc.get(1..).and_then(|id| id.parse::<i64>().ok());
         let found = if doc.starts_with('b') && id.is_some() {
+            // A book gone from the catalog keeps its title in mark_documents.
             db.query_row(
-                "SELECT title, author, '' FROM books WHERE id = ?",
+                "SELECT title, author, url FROM (
+                    SELECT 0 o, title, author, '' url FROM books WHERE id = ?1
+                    UNION ALL SELECT 1, title, author, url FROM mark_documents WHERE doc = 'b' || ?1)
+                 ORDER BY o LIMIT 1",
                 [id],
                 |r| {
                     Ok((

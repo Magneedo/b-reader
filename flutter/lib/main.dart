@@ -55,6 +55,8 @@ class _ShellState extends State<Shell> {
   final _feeds = GlobalKey<FeedsPageState>();
   final _library = GlobalKey<LibraryPageState>();
   final _search = GlobalKey<SearchPageState>();
+  final _settings = GlobalKey<SettingsPageState>();
+  final _focus = FocusNode(debugLabel: 'shell');
 
   static const _pages = [
     (Icons.rss_feed, 'Feeds'),
@@ -66,25 +68,63 @@ class _ShellState extends State<Shell> {
   @override
   void initState() {
     super.initState();
+    FocusManager.instance.addListener(_keepFocus);
+    // Linux: files a later launch hands to this window (see my_application.cc).
+    const MethodChannel('breader/open').setMethodCallHandler((call) async {
+      if (call.method == 'open' && call.arguments is String) {
+        await _openFile(call.arguments as String);
+      }
+    });
     final path = widget.open;
     if (path == null) return;
     _index = 1;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      try {
-        final book = await core('book_import', {
-          'path': File(path).absolute.path,
-        });
-        if (mounted) await openBook(context, book['id']);
-      } catch (e) {
-        if (mounted) toast(context, e);
-      }
-      _library.currentState?.load();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openFile(path));
+  }
+
+  /// Adds a file to the library and opens it.
+  Future<void> _openFile(String path) async {
+    if (_index != 1) setState(() => _index = 1);
+    try {
+      final book = await core('book_import', {
+        'path': File(path).absolute.path,
+      });
+      if (mounted) await openBook(context, book['id']);
+    } catch (e) {
+      if (mounted) toast(context, e);
+    }
+    _library.currentState?.load();
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_keepFocus);
+    _focus.dispose();
+    super.dispose();
+  }
+
+  /// Focus that falls back to the page itself (a sign-in form that closed,
+  /// a click outside a text field) sits above the shortcut handler, so the
+  /// keys would go nowhere. Hand it back to the shell.
+  void _keepFocus() {
+    bool lost() {
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
+      final primary = FocusManager.instance.primaryFocus;
+      final scope = FocusScope.of(context);
+      return primary == null ||
+          primary == scope ||
+          scope.ancestors.contains(primary);
+    }
+
+    if (!lost()) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (lost()) _focus.requestFocus();
     });
   }
 
   void _go(int index) {
     setState(() => _index = index);
     if (index == 1) _library.currentState?.load();
+    if (index == 3) _settings.currentState?.reloadAccount();
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
@@ -147,12 +187,14 @@ class _ShellState extends State<Shell> {
         LibraryPage(key: _library),
         SearchPage(key: _search),
         SettingsPage(
+          key: _settings,
           onFeedsChanged: () => _feeds.currentState?.accountChanged(),
           onLibraryChanged: () => _library.currentState?.load(),
         ),
       ],
     );
     return Focus(
+      focusNode: _focus,
       autofocus: true,
       onKeyEvent: _key,
       child: Scaffold(

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'bridge.dart';
 import 'feeds.dart';
 import 'library.dart';
+import 'reader/common.dart';
 import 'theme.dart';
 
 /// Search across everything kept on the device: articles, book details and
@@ -37,11 +38,20 @@ class SearchPageState extends State<SearchPage> {
     final String doc = r['doc'], part = r['part'];
     final id = int.parse(doc.substring(1));
     if (doc.startsWith('a')) {
+      // Its real state and feed: the star, read and full-text choices use them.
+      final Map<String, dynamic> stored;
+      try {
+        stored = await core('article', {'id': id});
+      } catch (e) {
+        if (mounted) toast(context, e);
+        return;
+      }
+      if (!mounted) return;
       final article = <String, dynamic>{
         'id': id,
-        'feed': '',
-        'read': true,
-        'starred': false,
+        'feed': stored['feed'],
+        'read': stored['read'],
+        'starred': stored['starred'],
       };
       await Navigator.push(
         context,

@@ -4,9 +4,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::db::{self, db};
@@ -204,8 +205,12 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
     Ok((entries, feeds))
 }
 
+/// One catalog sync at a time: each prunes the books its own walk missed.
+static SYNC: Mutex<()> = Mutex::new(());
+
 /// Walks the catalog from its root and mirrors every book into the table.
 pub fn sync() -> Result<Value> {
+    let _sync = SYNC.lock().unwrap_or_else(|e| e.into_inner());
     let root = db::setting("opds_url")
         .filter(|u| !u.trim().is_empty())
         .context("no book server set")?;
@@ -256,12 +261,29 @@ pub fn sync() -> Result<Value> {
         let mut db = db();
         let tx = db.transaction()?;
         for book in batch {
-            tx.execute(
-            "INSERT INTO books(remote, title, author, description, series, links, cover, added)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(remote) DO UPDATE SET title = ?2, author = ?3, description = ?4, series = ?5, links = ?6, cover = ?7",
-            params![book.id, book.title, book.author, book.description, book.series, serde_json::to_string(&book.files)?, book.cover, db::now()],
-        )?;
+            // Update first: an upsert would use up an id per known book.
+            let links = serde_json::to_string(&book.files)?;
+            let fields = params![
+                book.id,
+                book.title,
+                book.author,
+                book.description,
+                book.series,
+                links,
+                book.cover
+            ];
+            if tx.execute(
+                "UPDATE books SET title = ?2, author = ?3, description = ?4, series = ?5, links = ?6, cover = ?7
+                 WHERE remote = ?1",
+                fields,
+            )? == 0
+            {
+                tx.execute(
+                    "INSERT INTO books(remote, title, author, description, series, links, cover, added)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch())",
+                    fields,
+                )?;
+            }
             let id: i64 =
                 tx.query_row("SELECT id FROM books WHERE remote = ?", [&book.id], |r| {
                     r.get(0)
@@ -289,14 +311,26 @@ pub fn sync() -> Result<Value> {
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
+        let mut removed = vec![];
         for (id, _) in gone
             .iter()
             .filter(|(_, remote)| !books.contains_key(remote))
         {
+            // Highlights stay, with the title for export; ids are never reused.
+            tx.execute(
+                "INSERT OR REPLACE INTO mark_documents SELECT 'b' || id, title, author, '' FROM books
+                 WHERE id = ?1 AND EXISTS (SELECT 1 FROM marks WHERE doc = 'b' || ?1)",
+                [id],
+            )?;
             tx.execute("DELETE FROM books WHERE id = ?", [id])?;
             tx.execute("DELETE FROM search_rows WHERE doc = ?", [format!("b{id}")])?;
+            removed.push(*id);
         }
         tx.commit()?;
+        drop(db);
+        for id in removed {
+            let _ = std::fs::remove_file(crate::library::cover_path(id)?);
+        }
     }
     Ok(json!({ "books": books.len(), "partial": partial }))
 }
@@ -312,8 +346,10 @@ fn format(kind: &str) -> Option<(usize, &'static str)> {
 
 /// Downloads the best available file of a catalog book; returns when it is saved.
 pub fn download(id: i64) -> Result<Value> {
-    let links: String =
-        db().query_row("SELECT links FROM books WHERE id = ?", [id], |r| r.get(0))?;
+    let (links, remote): (String, Option<String>) =
+        db().query_row("SELECT links, remote FROM books WHERE id = ?", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
     let files: Vec<(String, String)> = serde_json::from_str(&links)?;
     let (_, extension, url) = files
         .iter()
@@ -323,12 +359,20 @@ pub fn download(id: i64) -> Result<Value> {
     let dir = db::data_dir().join("books");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{id}.{extension}"));
-    let part = dir.join(format!("{id}.part"));
+    sweep_parts(&dir);
+    // Each attempt (in this or another app process) owns its own file and
+    // publishes it whole with one rename.
+    static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+    let part = dir.join(format!(
+        ".{id}.{}.{}.part",
+        std::process::id(),
+        ATTEMPT.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = (|| -> Result<()> {
         let response = request(url)?;
         let total = response.body().content_length().unwrap_or(0);
         let mut reader = response.into_body().into_reader();
-        let mut file = std::fs::File::create(&part)?;
+        let mut file = std::fs::File::create_new(&part)?;
         let mut buffer = vec![0u8; 64 << 10];
         let mut got = 0u64;
         loop {
@@ -348,19 +392,54 @@ pub fn download(id: i64) -> Result<Value> {
             bail!("the download was cut short");
         }
         file.sync_all()?;
-        std::fs::rename(&part, &path)?;
         Ok(())
     })();
     PROGRESS.lock().unwrap().get_or_insert_default().remove(&id);
-    if let Err(e) = result {
+    // Publish under the database lock, and only if the row is still the
+    // catalog entry this download started for (a sync may have pruned it).
+    let published = result.and_then(|()| {
+        let db = db();
+        let same = db
+            .query_row(
+                "SELECT 1 FROM books WHERE id = ? AND remote IS ?",
+                params![id, remote],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !same {
+            bail!("the book left the catalog during the download");
+        }
+        std::fs::rename(&part, &path)?;
+        db.execute(
+            "UPDATE books SET path = ? WHERE id = ?",
+            params![db::to_stored(&path), id],
+        )?;
+        Ok(())
+    });
+    if let Err(e) = published {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    db().execute(
-        "UPDATE books SET path = ? WHERE id = ?",
-        params![db::to_stored(&path), id],
-    )?;
     Ok(json!({}))
+}
+
+/// Removes download files a crashed attempt left behind (older than a day).
+fn sweep_parts(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() > 86400);
+        if old && e.file_name().to_string_lossy().ends_with(".part") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 pub fn progress(id: i64) -> Value {
