@@ -117,6 +117,14 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
         tx.pragma_update(None, "user_version", 3)?;
         tx.commit()?;
     }
+    if version < 4 {
+        db.execute_batch(
+            "BEGIN;
+             ALTER TABLE feeds ADD COLUMN icon TEXT NOT NULL DEFAULT '';
+             ALTER TABLE books ADD COLUMN finished INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 4; COMMIT;",
+        )?;
+    }
     db.execute(
         "INSERT OR IGNORE INTO settings VALUES ('export_owner', lower(hex(randomblob(16))))",
         [],

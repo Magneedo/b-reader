@@ -348,7 +348,7 @@ class SettingsPageState extends State<SettingsPage> {
                 ),
               ]),
             section('About', [
-              const Text('B-Reader 0.1.0. Feeds, books, PDFs and comics.'),
+              const Text('B-Reader 0.2.0. Feeds, books, PDFs and comics.'),
               const SizedBox(height: 4),
               const Text(
                 'Press ? on any page for its keyboard shortcuts.',

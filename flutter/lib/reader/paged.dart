@@ -92,6 +92,11 @@ class _PagedReaderState extends State<PagedReader> {
   int _hit = -1;
   int _searchRun = 0;
 
+  /// The page before the last jump (a link, the contents, a search), and
+  /// pages turned since: the Back button goes after a few.
+  int? _back;
+  int _sinceJump = 0;
+
   /// Two touches: the distance when they landed, and the zoom then.
   final _touches = <int, Offset>{};
   double? _pinchStart;
@@ -359,6 +364,20 @@ class _PagedReaderState extends State<PagedReader> {
     }
   }
 
+  /// Goes to a page elsewhere, remembering this one.
+  void _visit(int page) {
+    _back = _page;
+    _sinceJump = 0;
+    _goto(page);
+  }
+
+  void _goBack() {
+    final back = _back;
+    if (back == null) return;
+    _back = null;
+    _goto(back);
+  }
+
   void _goto(int page) {
     _dropPending();
     page = page.clamp(0, count - 1);
@@ -373,6 +392,7 @@ class _PagedReaderState extends State<PagedReader> {
 
   /// Forward or back: scrolls while the page continues, then turns.
   void _turn(int step) {
+    _sinceJump++;
     if (_vertical.hasClients) {
       final position = _vertical.position;
       final target = (position.pixels + step * position.viewportDimension * 0.9)
@@ -600,7 +620,7 @@ class _PagedReaderState extends State<PagedReader> {
         final text = await _text(hit.page);
         for (final link in text.links) {
           if (!link.r.contains(hit.at)) continue;
-          if (link.page != null) return _goto(link.page!);
+          if (link.page != null) return _visit(link.page!);
           if (link.uri.startsWith('http')) {
             launchUrl(
               Uri.parse(link.uri),
@@ -628,43 +648,7 @@ class _PagedReaderState extends State<PagedReader> {
   ];
 
   Future<void> _markMenu(Mark mark) async {
-    final action = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(mark.note.isEmpty ? 'Highlight' : mark.note),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, 'note'),
-            child: Text(mark.note.isEmpty ? 'Add a note' : 'Edit the note'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, 'copy'),
-            child: const Text('Copy'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, 'delete'),
-            child: const Text('Remove highlight'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    switch (action) {
-      case 'note':
-        final note = await askText(
-          context,
-          'Note',
-          initial: mark.note,
-          multiline: true,
-        );
-        if (note != null) await setNote(mark, note);
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: mark.text));
-      case 'delete':
-        if (!await confirmDelete(context, mark)) break;
-        await deleteMark(mark);
-        _marks.remove(mark);
-    }
+    if (await markMenu(context, mark)) _marks.remove(mark);
     if (mounted) setState(() => _repaint.value++);
   }
 
@@ -691,19 +675,19 @@ class _PagedReaderState extends State<PagedReader> {
 
   Future<void> _showMarks() async {
     final mark = await showMarks(context, _marks, () => _repaint.value++);
-    if (mark != null) _goto(mark.pos['p'] ?? 0);
+    if (mark != null) _visit(mark.pos['p'] ?? 0);
   }
 
   Future<void> _showToc() async {
     final current = _toc.lastIndexWhere((t) => (t.target as int) <= _page);
     final page = await showToc<int>(context, _toc, current);
-    if (page != null) _goto(page);
+    if (page != null) _visit(page);
   }
 
   Future<void> _askPage() async {
     final typed = await askText(context, 'Go to page (1–$count)', action: 'Go');
     final page = int.tryParse(typed?.trim() ?? '');
-    if (page != null) _goto(page - 1);
+    if (page != null) _visit(page - 1);
   }
 
   /// Searches the whole document a few pages at a time, so the first
@@ -749,6 +733,8 @@ class _PagedReaderState extends State<PagedReader> {
       if (first && _hits.isNotEmpty) {
         // Start at the first match on or after the current page.
         final at = _hits.indexWhere((h) => h.p >= _page);
+        _back = _page;
+        _sinceJump = 0;
         _toHit(at < 0 ? 0 : at);
       }
       setState(() {});
@@ -780,6 +766,7 @@ class _PagedReaderState extends State<PagedReader> {
     ('t', 'Contents'),
     ('/  n  N', 'Search, next / previous match'),
     ('b  m', 'Bookmark / bookmarks and highlights'),
+    ('Backspace', 'Back to the page before a jump'),
     ('h  c', 'Highlight / copy the selection'),
     ('s', 'Reading settings'),
     ('Tab', 'Show or hide the bars'),
@@ -843,6 +830,8 @@ class _PagedReaderState extends State<PagedReader> {
         _bookmark();
       case LogicalKeyboardKey.keyM:
         _showMarks();
+      case LogicalKeyboardKey.backspace when _back != null:
+        _goBack();
       case LogicalKeyboardKey.keyH when _selection != null || _region != null:
         _selectionAction('highlight');
       case LogicalKeyboardKey.keyC when _selection != null:
@@ -962,12 +951,14 @@ class _PagedReaderState extends State<PagedReader> {
                   onChanged: (v) => setState(() => _sliderValue = v),
                   onChangeEnd: (v) {
                     _sliderValue = null;
-                    _goto(v.round());
+                    _visit(v.round());
                   },
                 ),
               ),
         floating: (_selection != null || _region != null) && !_dragging
-            ? SelectionBar(_selectionAction, canCopy: _selection != null)
+            ? SelectionBar(_selectionAction, hasText: _selection != null)
+            : _back != null && _sinceJump < 6
+            ? backChip('Back to page ${_back! + 1}', _goBack)
             : null,
         body: LayoutBuilder(
           builder: (context, constraints) {
@@ -1174,12 +1165,12 @@ class _Overlay extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final unit = s._sizeOf(page);
     canvas.scale(size.width / unit.width, size.height / unit.height);
-    final highlight = Paint()
-      ..color = paletteAccent.withValues(alpha: 0.4)
-      ..blendMode = BlendMode.multiply;
     for (final mark in s._marks.where(
       (m) => m.kind == 'highlight' && m.pos['p'] == page,
     )) {
+      final highlight = Paint()
+        ..color = mark.color.withValues(alpha: 0.4)
+        ..blendMode = BlendMode.multiply;
       for (final r in s._markRects(mark)) {
         canvas.drawRect(r, highlight);
       }

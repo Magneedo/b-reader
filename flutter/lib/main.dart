@@ -37,9 +37,13 @@ class App extends StatelessWidget {
       title: 'B-Reader',
       debugShowCheckedModeBanner: false,
       theme: dwlTheme(showFocusOutline: true, squareCorners: square),
-      builder: (context, child) => CallbackShortcuts(
-        bindings: uiScaleShortcuts,
-        child: UiScaled(child: child ?? const SizedBox.shrink()),
+      // Light status bar icons on the dark pages (readers set their own).
+      builder: (context, child) => AnnotatedRegion(
+        value: SystemUiOverlayStyle.light,
+        child: CallbackShortcuts(
+          bindings: uiScaleShortcuts,
+          child: UiScaled(child: child ?? const SizedBox.shrink()),
+        ),
       ),
       home: Shell(open: open),
     ),
@@ -75,12 +79,25 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_keepFocus);
-    // Linux: files a later launch hands to this window (see my_application.cc).
-    const MethodChannel('breader/open').setMethodCallHandler((call) async {
+    // Files a later launch hands over (Linux, see my_application.cc) or
+    // other apps open in B-Reader (iOS, see AppDelegate.swift).
+    const channel = MethodChannel('breader/open');
+    channel.setMethodCallHandler((call) async {
       if (call.method == 'open' && call.arguments is String) {
         await _openFile(call.arguments as String);
       }
     });
+    if (Platform.isIOS) {
+      // Those that arrived before this handler existed.
+      channel
+          .invokeListMethod<String>('pending')
+          .then((paths) async {
+            for (final path in paths ?? const <String>[]) {
+              await _openFile(path);
+            }
+          })
+          .catchError((_) {});
+    }
     final path = widget.open;
     if (path == null) return;
     _index = 1;

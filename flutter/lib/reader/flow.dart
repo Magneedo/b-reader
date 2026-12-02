@@ -212,6 +212,10 @@ class FlowReader extends StatefulWidget {
   /// Always one scrolling column, whatever the setting (articles).
   final bool scroll;
 
+  /// Called on turning past the end (1) or the start (-1): articles go on
+  /// to the next one in the list.
+  final void Function(int step)? beyond;
+
   const FlowReader({
     super.key,
     required this.source,
@@ -221,6 +225,7 @@ class FlowReader extends StatefulWidget {
     this.keys = const {},
     this.keyHelp = const [],
     this.scroll = false,
+    this.beyond,
   });
 
   @override
@@ -256,6 +261,7 @@ class _FlowReaderState extends State<FlowReader> {
   double _left = 0, _width = 0;
   int _page = 0;
   bool _jump = false;
+  double? _sliderValue;
 
   final _scroll = ScrollController();
   final _focus = FocusNode();
@@ -269,6 +275,13 @@ class _FlowReaderState extends State<FlowReader> {
   Offset? _down;
   bool _dragging = false;
   ({int c, Range range})? _flash;
+
+  /// Where reading was before the last jump (a link, the contents, a search
+  /// hit), and how far the reader has moved since: the Back button goes
+  /// once a few pages are read.
+  ({int c, Loc at, String label})? _back;
+  int _sinceJump = 0;
+  double _countedAt = 0;
 
   @override
   void initState() {
@@ -614,6 +627,10 @@ class _FlowReaderState extends State<FlowReader> {
         : text.getPositionForOffset(Offset(0, y - frag.y + 1)).offset;
     _at = (b: frag.b, o: o);
     _placed = true;
+    if ((_scroll.offset - _countedAt).abs() > _size.height) {
+      _countedAt = _scroll.offset;
+      _sinceJump++;
+    }
     final max = _scroll.position.maxScrollExtent;
     _scrollFraction = max <= 0 ? 1 : (_scroll.offset / max).clamp(0, 1);
     _moved();
@@ -657,6 +674,7 @@ class _FlowReaderState extends State<FlowReader> {
 
   void _turn(int step) {
     if (_chapter == null) return;
+    _sinceJump++;
     if (paged) {
       final next = _page + step;
       if (next >= 0 && next < _pages.length) {
@@ -680,7 +698,9 @@ class _FlowReaderState extends State<FlowReader> {
         return;
       }
     }
-    _toChapter(_c + step, atEnd: step < 0);
+    final c = _c + step;
+    if (c < 0 || c >= source.lens.length) return widget.beyond?.call(step);
+    _toChapter(c, atEnd: step < 0);
   }
 
   void _toChapter(int c, {bool atEnd = false}) {
@@ -689,6 +709,30 @@ class _FlowReaderState extends State<FlowReader> {
       b: 0,
       o: 0,
     ), fraction: atEnd ? 0.999999 : null).then((_) => _moved());
+  }
+
+  /// Remembers where reading is, before going somewhere else.
+  void _remember() {
+    if (!_placed) return;
+    _back = (
+      c: _c,
+      at: _at,
+      label: paged && _pages.isNotEmpty ? 'Back to page ${_page + 1}' : 'Back',
+    );
+    _sinceJump = 0;
+    _countedAt = _scroll.hasClients ? _scroll.offset : 0;
+  }
+
+  Future<void> _jumpTo(int c, Loc at) async {
+    _remember();
+    await _goto(c, at);
+  }
+
+  void _goBack() {
+    final back = _back;
+    if (back == null) return;
+    setState(() => _back = null);
+    _goto(back.c, back.at);
   }
 
   Future<void> _goto(int c, Loc at) async {
@@ -703,7 +747,9 @@ class _FlowReaderState extends State<FlowReader> {
     _moved();
   }
 
-  void _followLink(String target) {
+  /// Follows a link. One whose text is a mark like "12" or "*" that leads
+  /// to a short passage is a footnote: it shows in a sheet first.
+  Future<void> _followLink(String target, String label) async {
     if (!target.startsWith('#')) {
       launchUrl(Uri.parse(target), mode: LaunchMode.externalApplication);
       return;
@@ -711,9 +757,32 @@ class _FlowReaderState extends State<FlowReader> {
     final colon = target.indexOf(':');
     final c = int.tryParse(target.substring(1, colon)) ?? _c;
     final anchor = target.substring(colon + 1);
-    source
-        .chapter(c)
-        .then((chapter) => _goto(c, (b: chapter.anchors[anchor] ?? 0, o: 0)));
+    final chapter = c == _c ? _chapter! : await source.chapter(c);
+    final b = chapter.anchors[anchor];
+    final note = b == null || label.trim().length > 6
+        ? null
+        : _noteAt(chapter, b);
+    if (!mounted) return;
+    if (note != null && !await showNote(context, note)) return;
+    _jumpTo(c, (b: b ?? 0, o: 0));
+  }
+
+  /// The text of a footnote starting at block `b`: up to the next element
+  /// another link can point at, if that is short. Null for anything else.
+  static String? _noteAt(Chapter chapter, int b) {
+    final starts = chapter.anchors.values.toSet();
+    final parts = <String>[];
+    var length = 0;
+    for (var i = b; i < chapter.blocks.length && parts.length < 6; i++) {
+      final block = chapter.blocks[i];
+      if (i > b && starts.contains(i)) break;
+      if (block.k.startsWith('h') && block.k != 'hr') return null;
+      length += block.text.length;
+      if (length > 1500) return null;
+      if (block.text.trim().isNotEmpty) parts.add(block.text.trim());
+    }
+    final text = parts.join('\n\n');
+    return text.length < 2 ? null : text;
   }
 
   // ---- pointing at text ----
@@ -809,7 +878,10 @@ class _FlowReaderState extends State<FlowReader> {
       for (final span in block.s) {
         end += span.t.length;
         if (hit.loc.o < end) {
-          if (span.a != null) return _followLink(span.a!);
+          if (span.a != null) {
+            _followLink(span.a!, span.t);
+            return;
+          }
           break;
         }
       }
@@ -828,43 +900,7 @@ class _FlowReaderState extends State<FlowReader> {
   }
 
   Future<void> _markMenu(Mark mark) async {
-    final action = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(mark.note.isEmpty ? 'Highlight' : mark.note),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, 'note'),
-            child: Text(mark.note.isEmpty ? 'Add a note' : 'Edit the note'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, 'copy'),
-            child: const Text('Copy'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, 'delete'),
-            child: const Text('Remove highlight'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    switch (action) {
-      case 'note':
-        final note = await askText(
-          context,
-          'Note',
-          initial: mark.note,
-          multiline: true,
-        );
-        if (note != null) await setNote(mark, note);
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: mark.text));
-      case 'delete':
-        if (!await confirmDelete(context, mark)) break;
-        await deleteMark(mark);
-        _marks.remove(mark);
-    }
+    if (await markMenu(context, mark)) _marks.remove(mark);
     if (mounted) setState(() => _repaint.value++);
   }
 
@@ -920,7 +956,10 @@ class _FlowReaderState extends State<FlowReader> {
   Future<void> _showMarks() async {
     final mark = await showMarks(context, _marks, () => _repaint.value++);
     if (mark != null) {
-      _goto(mark.pos['c'] ?? 0, (b: mark.pos['b'] ?? 0, o: mark.pos['o'] ?? 0));
+      _jumpTo(mark.pos['c'] ?? 0, (
+        b: mark.pos['b'] ?? 0,
+        o: mark.pos['o'] ?? 0,
+      ));
     }
   }
 
@@ -932,7 +971,7 @@ class _FlowReaderState extends State<FlowReader> {
       if (t.c < _c || (t.c == _c && t.b <= _at.b)) current = i;
     }
     final target = await showToc<({int c, int b})>(context, toc, current);
-    if (target != null) _goto(target.c, (b: target.b, o: 0));
+    if (target != null) _jumpTo(target.c, (b: target.b, o: 0));
   }
 
   Future<void> _search() async {
@@ -958,7 +997,7 @@ class _FlowReaderState extends State<FlowReader> {
       ),
     );
     if (hit == null) return;
-    await _goto(hit.c, (b: hit.b, o: hit.o));
+    await _jumpTo(hit.c, (b: hit.b, o: hit.o));
     _flash = (
       c: hit.c,
       range: (from: (b: hit.b, o: hit.o), to: (b: hit.b, o: hit.o + hit.n)),
@@ -977,6 +1016,7 @@ class _FlowReaderState extends State<FlowReader> {
     ('/', 'Search'),
     ('b', 'Bookmark this place'),
     ('m', 'Bookmarks and highlights'),
+    ('Backspace', 'Back to where you were before a jump'),
     ('h  c', 'Highlight / copy the selection'),
     ('+  -', 'Text size'),
     ('s', 'Reading settings'),
@@ -1037,6 +1077,8 @@ class _FlowReaderState extends State<FlowReader> {
         _bookmark();
       case LogicalKeyboardKey.keyM:
         _showMarks();
+      case LogicalKeyboardKey.backspace when _back != null:
+        _goBack();
       case LogicalKeyboardKey.keyH when _selection != null:
         _selectionAction('highlight');
       case LogicalKeyboardKey.keyC when _selection != null:
@@ -1066,6 +1108,19 @@ class _FlowReaderState extends State<FlowReader> {
   }
 
   // ---- building ----
+
+  /// Reading time for `chars` characters at about 230 words a minute.
+  static String _time(num chars) {
+    final minutes = (chars / 6 / 230).ceil();
+    return minutes < 60
+        ? '$minutes min'
+        : '${minutes ~/ 60} h${minutes % 60 > 0 ? ' ${minutes % 60} min' : ''}';
+  }
+
+  String get _bookLeft {
+    final total = source.lens.fold(0, (a, b) => a + b);
+    return '${_time((1 - _progress) * total)} left in the book';
+  }
 
   String get _status {
     if (_chapter == null) return '';
@@ -1111,28 +1166,44 @@ class _FlowReaderState extends State<FlowReader> {
         ],
         bottom: source.lens.length < 2
             ? null
-            : Slider(
-                value: _progress,
-                onChanged: (_) {},
-                onChangeEnd: (v) {
-                  final total = source.lens.fold(0, (a, b) => a + b);
-                  var before = 0, c = 0;
-                  while (c < source.lens.length - 1 &&
-                      before + source.lens[c] < v * total) {
-                    before += source.lens[c++];
-                  }
-                  _open(
-                    c,
-                    (b: 0, o: 0),
-                    fraction: ((v * total - before) / source.lens[c]).clamp(
-                      0,
-                      0.999999,
+            : Row(
+                children: [
+                  Expanded(
+                    child: Slider(
+                      value: _sliderValue ?? _progress,
+                      label: '${((_sliderValue ?? _progress) * 100).round()}%',
+                      onChanged: (v) => setState(() => _sliderValue = v),
+                      onChangeEnd: (v) {
+                        setState(() => _sliderValue = null);
+                        final total = source.lens.fold(0, (a, b) => a + b);
+                        var before = 0, c = 0;
+                        while (c < source.lens.length - 1 &&
+                            before + source.lens[c] < v * total) {
+                          before += source.lens[c++];
+                        }
+                        _remember();
+                        _open(
+                          c,
+                          (b: 0, o: 0),
+                          fraction: ((v * total - before) / source.lens[c])
+                              .clamp(0, 0.999999),
+                        ).then((_) => _moved());
+                      },
                     ),
-                  ).then((_) => _moved());
-                },
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 16),
+                    child: Text(
+                      _bookLeft,
+                      style: const TextStyle(fontSize: 12, color: paletteDim),
+                    ),
+                  ),
+                ],
               ),
         floating: _selection != null && !_dragging
             ? SelectionBar(_selectionAction)
+            : _back != null && _sinceJump < 6
+            ? backChip(_back!.label, _goBack)
             : null,
         body: _error != null
             ? Center(
@@ -1273,7 +1344,7 @@ class _FlowPainter extends CustomPainter {
     final blocks = s._chapter!.blocks;
     final ranges = [
       for (final mark in s._highlights)
-        (s._rangeOf(mark), paletteAccent.withValues(alpha: 0.55)),
+        (s._rangeOf(mark), mark.color.withValues(alpha: 0.55)),
       if (s._selection != null) (s._selection!, paletteAccent),
       if (s._flash != null && s._flash!.c == s._c)
         (s._flash!.range, paletteUrgent.withValues(alpha: 0.5)),

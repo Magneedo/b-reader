@@ -201,7 +201,7 @@ fn push_locked() -> Result<Value> {
     if groups.is_empty() {
         return Ok(json!({ "sent": 0 }));
     }
-    let token = get("token", &[])?.trim().to_string();
+    let token = token()?;
     let mut sent = 0;
     for ((tag, set), articles) in groups {
         for chunk in articles.chunks(200) {
@@ -227,6 +227,156 @@ fn plain(html: &str) -> String {
         },
     )
     .text()
+}
+
+/// The value of a tag's attribute, as written (only `&amp;` decoded).
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(name) {
+        let start = from + found;
+        from = start + name.len();
+        if !lower[..start].ends_with(|c: char| c.is_ascii_whitespace()) {
+            continue;
+        }
+        let Some(rest) = tag[from..].trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let value = match rest.chars().next() {
+            Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next(),
+            _ => rest
+                .split(|c: char| c.is_ascii_whitespace() || c == '>')
+                .next(),
+        };
+        return value.map(|v| v.replace("&amp;", "&"));
+    }
+    None
+}
+
+/// The first picture in an article worth showing beside it in a list:
+/// not inline data and not a one-pixel tracker.
+fn first_picture(html: &str, base: &str) -> String {
+    let mut rest = html;
+    while let Some(at) = rest.find("<img") {
+        // A tag cut off by the excerpt's end is left alone.
+        let Some(end) = rest[at..].find('>').map(|e| at + e) else {
+            break;
+        };
+        let tag = &rest[at..end];
+        rest = &rest[end..];
+        let tiny = ["width", "height"].iter().any(|a| {
+            attribute(tag, a).is_some_and(|v| v.trim().parse::<f64>().is_ok_and(|n| n < 32.0))
+        });
+        if let Some(src) = attribute(tag, "src").filter(|_| !tiny)
+            && let Some(url) = net::join(base, src.trim())
+                .or_else(|| Some(src.trim().to_string()))
+                .filter(|u| u.starts_with("http"))
+        {
+            return url;
+        }
+    }
+    String::new()
+}
+
+/// The server's write token.
+fn token() -> Result<String> {
+    Ok(get("token", &[])?.trim().to_string())
+}
+
+/// Subscribes to a feed, or to the feed a site's page names, and files it
+/// under `category` when one is given.
+pub fn subscribe(url: &str, category: &str) -> Result<Value> {
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let url = url.trim();
+    if url.is_empty() {
+        bail!("enter the address of a feed or a website");
+    }
+    let url = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    };
+    let token = token()?;
+    let v: Value = serde_json::from_str(&post(
+        "subscription/quickadd",
+        &[("T", token.clone()), ("quickadd", url)],
+    )?)
+    .context("the server did not answer as expected")?;
+    let Some(stream) = v["streamId"].as_str() else {
+        match v["error"].as_str() {
+            Some(e) if !e.trim().is_empty() => bail!("{}", e.trim()),
+            _ => bail!("no feed found at that address"),
+        }
+    };
+    if !category.trim().is_empty() {
+        post(
+            "subscription/edit",
+            &[
+                ("T", token),
+                ("ac", "edit".into()),
+                ("s", stream.into()),
+                ("a", format!("user/-/label/{}", category.trim())),
+            ],
+        )?;
+    }
+    Ok(json!({ "id": stream, "title": v["streamName"] }))
+}
+
+/// Renames a feed or moves it to another category, on the server and here.
+pub fn edit_feed(a: &Value) -> Result<Value> {
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let id = crate::text(a, "id")?;
+    let title = a["title"].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let category = a["category"]
+        .as_str()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    let mut form = vec![("T", token()?), ("ac", "edit".into()), ("s", id.into())];
+    if let Some(title) = title {
+        form.push(("t", title.into()));
+    }
+    if let Some(category) = category {
+        form.push(("a", format!("user/-/label/{category}")));
+    }
+    post("subscription/edit", &form)?;
+    let db = db();
+    if let Some(title) = title {
+        db.execute("UPDATE feeds SET title = ? WHERE id = ?", [title, id])?;
+    }
+    if let Some(category) = category {
+        db.execute("UPDATE feeds SET category = ? WHERE id = ?", [category, id])?;
+    }
+    Ok(json!({}))
+}
+
+/// Unsubscribes on the server, which deletes the feed's articles there. Here
+/// they go too, except those with highlights or notes.
+pub fn unsubscribe(id: &str) -> Result<Value> {
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    post(
+        "subscription/edit",
+        &[
+            ("T", token()?),
+            ("ac", "unsubscribe".into()),
+            ("s", id.into()),
+        ],
+    )?;
+    let mut db = db();
+    let tx = db.transaction()?;
+    let gone = "SELECT id FROM articles WHERE feed = ?1 AND NOT EXISTS (SELECT 1 FROM marks WHERE doc = 'a' || articles.id)";
+    tx.execute(
+        &format!("DELETE FROM search_rows WHERE doc IN (SELECT 'a' || id FROM ({gone}))"),
+        [id],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM actions WHERE article IN ({gone})"),
+        [id],
+    )?;
+    tx.execute(&format!("DELETE FROM articles WHERE id IN ({gone})"), [id])?;
+    tx.execute("DELETE FROM feeds WHERE id = ?", [id])?;
+    tx.commit()?;
+    Ok(json!({}))
 }
 
 pub fn sync() -> Result<Value> {
@@ -304,13 +454,14 @@ pub fn sync() -> Result<Value> {
             .flatten()
         {
             tx.execute(
-                "INSERT OR REPLACE INTO feeds VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO feeds(id, title, url, site, category, icon) VALUES (?, ?, ?, ?, ?, ?)",
                 params![
                     s["id"].as_str().unwrap_or(""),
                     plain(s["title"].as_str().unwrap_or("")).trim(),
                     s["url"].as_str().unwrap_or(""),
                     s["htmlUrl"].as_str().unwrap_or(""),
-                    s["categories"][0]["label"].as_str().unwrap_or("")
+                    s["categories"][0]["label"].as_str().unwrap_or(""),
+                    s["iconUrl"].as_str().filter(|u| u.starts_with("http")).unwrap_or("")
                 ],
             )?;
         }
@@ -398,11 +549,11 @@ pub fn list() -> Result<Value> {
     let db = db();
     let mut stmt = db.prepare(
         "SELECT f.id, f.title, f.category, f.site,
-                (SELECT count(*) FROM articles a WHERE a.feed = f.id AND NOT a.read)
+                (SELECT count(*) FROM articles a WHERE a.feed = f.id AND NOT a.read), f.icon
          FROM feeds f ORDER BY f.category COLLATE NOCASE, f.title COLLATE NOCASE",
     )?;
     let feeds = stmt
-        .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "category": r.get::<_, String>(2)?, "site": r.get::<_, String>(3)?, "unread": r.get::<_, i64>(4)? })))?
+        .query_map([], |r| Ok(json!({ "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "category": r.get::<_, String>(2)?, "site": r.get::<_, String>(3)?, "unread": r.get::<_, i64>(4)?, "icon": r.get::<_, String>(5)? })))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
     Ok(json!({
@@ -444,7 +595,8 @@ pub fn articles(a: &Value) -> Result<Value> {
         values.extend([published.to_string(), id.to_string()]);
     }
     let sql = format!(
-        "SELECT a.id, a.title, a.author, a.published, a.read, a.starred, a.feed, coalesce(f.title, ''), substr(a.content, 1, 1500)
+        "SELECT a.id, a.title, a.author, a.published, a.read, a.starred, a.feed, coalesce(f.title, ''), substr(a.content, 1, 1500),
+                substr(a.content, instr(a.content, '<img'), 8000), substr(coalesce(a.full, ''), instr(coalesce(a.full, ''), '<img'), 8000), a.url
          FROM articles a LEFT JOIN feeds f ON f.id = a.feed WHERE {filter}
          ORDER BY a.published DESC, a.id DESC LIMIT {}",
         a["limit"].as_i64().unwrap_or(100).clamp(1,500)
@@ -453,11 +605,19 @@ pub fn articles(a: &Value) -> Result<Value> {
     let mut stmt = db.prepare(&sql)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(values), |r| {
+            let url: String = r.get(11)?;
+            // From the feed's text, or else from the full text fetched from the site.
+            let thumb = [r.get::<_, String>(9)?, r.get::<_, String>(10)?]
+                .iter()
+                .map(|html| first_picture(html, &url))
+                .find(|u| !u.is_empty())
+                .unwrap_or_default();
             let excerpt: String = plain(&r.get::<_, String>(8)?).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
             Ok(json!({
                 "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "author": r.get::<_, String>(2)?,
                 "published": r.get::<_, i64>(3)?, "read": r.get::<_, bool>(4)?, "starred": r.get::<_, bool>(5)?,
                 "feed": r.get::<_, String>(6)?, "feedTitle": r.get::<_, String>(7)?, "excerpt": excerpt,
+                "thumb": thumb,
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

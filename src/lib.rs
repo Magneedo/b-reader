@@ -7,6 +7,7 @@ mod db;
 mod feeds;
 mod html;
 mod library;
+mod lookup;
 mod net;
 mod opds;
 mod pages;
@@ -103,8 +104,9 @@ pub unsafe extern "C" fn br_call(task: u64, cb: Callback, ptr: *const u8, len: u
         Ok(v) => match v["m"].as_str() {
             Some("image" | "book_cover") => Class::Picture,
             Some(
-                "feeds_login" | "feeds_sync" | "feeds_push" | "library_sync" | "book_download"
-                | "book_import" | "book_open" | "flow_search" | "marks_export",
+                "feeds_login" | "feeds_sync" | "feeds_push" | "feeds_subscribe" | "feed_edit"
+                | "feed_unsubscribe" | "library_sync" | "book_download" | "book_import"
+                | "book_open" | "flow_search" | "marks_export" | "lookup",
             ) => Class::Action,
             Some("article") if v["a"]["full"] == true => Class::Action,
             _ => Class::Quick,
@@ -177,6 +179,7 @@ pub fn call(method: &str, a: &Value) -> Result<Reply> {
         }
         "search" => db::search(text(a, "q")?)?.into(),
         "image" => Reply::Bytes(library::image(text(a, "url")?)?),
+        "lookup" => lookup::lookup(text(a, "q")?)?.into(),
 
         "feeds_login" => {
             feeds::login(text(a, "url")?, text(a, "user")?, text(a, "password")?)?.into()
@@ -185,6 +188,11 @@ pub fn call(method: &str, a: &Value) -> Result<Reply> {
         "feeds_sync" => feeds::sync()?.into(),
         "feeds_push" => feeds::push()?.into(),
         "feeds_list" => feeds::list()?.into(),
+        "feeds_subscribe" => {
+            feeds::subscribe(text(a, "url")?, a["category"].as_str().unwrap_or(""))?.into()
+        }
+        "feed_edit" => feeds::edit_feed(a)?.into(),
+        "feed_unsubscribe" => feeds::unsubscribe(text(a, "id")?)?.into(),
         "articles" => feeds::articles(a)?.into(),
         "article" => feeds::article(int(a, "id")?, a["full"].as_bool().unwrap_or(false))?.into(),
         "article_mark" => feeds::mark(a)?.into(),
@@ -198,11 +206,15 @@ pub fn call(method: &str, a: &Value) -> Result<Reply> {
         "book_remove" => library::remove(int(a, "id")?)?.into(),
         "book_cover" => Reply::Bytes(library::cover(int(a, "id")?)?),
         "book_position" => library::set_position(a)?.into(),
+        "book_finished" => {
+            library::set_finished(int(a, "id")?, a["finished"].as_bool().unwrap_or(true))?.into()
+        }
         "book_open" => library::open(int(a, "id")?)?.into(),
 
         "marks" => library::marks(a["doc"].as_str())?.into(),
         "mark_add" => library::mark_add(a)?.into(),
         "mark_note" => library::mark_note(int(a, "id")?, text(a, "note")?)?.into(),
+        "mark_pos" => library::mark_pos(a)?.into(),
         "mark_delete" => library::mark_delete(int(a, "id")?)?.into(),
         "marks_export" => library::export(text(a, "dir")?)?.into(),
 

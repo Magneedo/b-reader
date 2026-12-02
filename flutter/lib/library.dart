@@ -227,7 +227,10 @@ class LibraryPageState extends State<LibraryPage> {
 
   Future<void> _menu(Map<String, dynamic> book) async {
     final downloaded = book['downloaded'] == true,
-        remote = book['remote'] == true;
+        remote = book['remote'] == true,
+        finished = book['finished'] == true;
+    final double progress = (book['progress'] as num).toDouble();
+    final int opened = book['opened'];
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -249,6 +252,14 @@ class LibraryPageState extends State<LibraryPage> {
               ].where((s) => '$s'.isNotEmpty).join(' · '),
               style: const TextStyle(color: paletteDim),
             ),
+            if (finished || opened > 0)
+              Text(
+                [
+                  finished ? 'Finished' : '${(progress * 100).floor()}% read',
+                  if (opened > 0) 'last opened ${_when(opened)}',
+                ].join(' · '),
+                style: const TextStyle(color: paletteDim),
+              ),
             if ('${book['description']}'.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
@@ -268,6 +279,12 @@ class LibraryPageState extends State<LibraryPage> {
                     onPressed: () => Navigator.pop(context, 'download'),
                     child: const Text('Download'),
                   ),
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(context, 'finished'),
+                  child: Text(
+                    finished ? 'Mark as not finished' : 'Mark as finished',
+                  ),
+                ),
                 if (downloaded)
                   OutlinedButton(
                     onPressed: () => Navigator.pop(context, 'remove'),
@@ -286,6 +303,9 @@ class LibraryPageState extends State<LibraryPage> {
         await _open(book);
       case 'download':
         await _download(book);
+      case 'finished':
+        await core('book_finished', {'id': book['id'], 'finished': !finished});
+        await load();
       case 'remove':
         if (!remote && !await _sureToRemove(book)) return;
         await core('book_remove', {'id': book['id']});
@@ -322,6 +342,15 @@ class LibraryPageState extends State<LibraryPage> {
 
   void focusSearch() => _searchFocus.requestFocus();
 
+  static String _when(int seconds) {
+    final then = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+    final days = DateTime.now().difference(then).inDays;
+    if (days == 0) return 'today';
+    if (days == 1) return 'yesterday';
+    if (days < 30) return '$days days ago';
+    return '${then.year}-${'${then.month}'.padLeft(2, '0')}-${'${then.day}'.padLeft(2, '0')}';
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -351,7 +380,8 @@ class LibraryPageState extends State<LibraryPage> {
                 segments: const [
                   ButtonSegment(value: 'all', label: Text('All')),
                   ButtonSegment(value: 'reading', label: Text('Reading')),
-                  ButtonSegment(value: 'downloaded', label: Text('Downloaded')),
+                  ButtonSegment(value: 'finished', label: Text('Finished')),
+                  ButtonSegment(value: 'downloaded', label: Text('Offline')),
                 ],
                 selected: {_show},
                 onSelectionChanged: (s) {
@@ -371,6 +401,7 @@ class LibraryPageState extends State<LibraryPage> {
                   PopupMenuItem(value: 'recent', child: Text('Recently read')),
                   PopupMenuItem(value: 'title', child: Text('Title')),
                   PopupMenuItem(value: 'author', child: Text('Author')),
+                  PopupMenuItem(value: 'series', child: Text('Series')),
                 ],
               ),
               IconButton(
@@ -448,6 +479,7 @@ class _BookTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final radius = cornerRadius(context);
     final double progress = (book['progress'] as num).toDouble();
+    final finished = book['finished'] == true;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyX): onMenu,
@@ -523,7 +555,23 @@ class _BookTile extends StatelessWidget {
                             ),
                           ),
                         ),
-                      if (progress > 0)
+                      if (finished)
+                        const Align(
+                          alignment: Alignment.topLeft,
+                          child: Padding(
+                            padding: EdgeInsets.all(8),
+                            child: CircleAvatar(
+                              radius: 14,
+                              backgroundColor: paletteAccent,
+                              child: Icon(
+                                Icons.done,
+                                size: 16,
+                                color: paletteText,
+                              ),
+                            ),
+                          ),
+                        )
+                      else if (progress > 0)
                         Align(
                           alignment: Alignment.bottomCenter,
                           child: LinearProgressIndicator(

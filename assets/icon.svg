@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#059669"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">BR</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="224" fill="#202123"/>
+  <path d="M512 306 C432 252 296 236 172 260 L172 684 C296 660 432 676 512 730 C592 676 728 660 852 684 L852 260 C728 236 592 252 512 306 Z M512 306 L512 730" fill="none" stroke="#1A73E8" stroke-width="56" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M272 402 L412 412 M272 492 L412 502 M272 582 L412 592 M612 412 L752 402 M612 502 L752 492 M612 592 L752 582" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round"/>
+  <rect x="352" y="796" width="320" height="40" rx="20" fill="#1A73E8"/>
 </svg>

@@ -1,10 +1,12 @@
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, Process;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'package:url_launcher/url_launcher.dart';
 
 import '../bridge.dart';
 import '../theme.dart';
@@ -56,8 +58,17 @@ class ReaderPrefs extends ChangeNotifier {
   /// Draw PDF pages in the reading theme's colors instead of their own.
   bool recolor = false;
 
+  /// The color new highlights get: a key of [highlightColors].
+  String highlight = 'blue';
+
   static const themes = {
     'dark': (paper: paletteBackground, ink: paletteText, dim: paletteDim),
+    // For OLED screens at night: true black, softer text.
+    'black': (
+      paper: Color(0xff000000),
+      ink: paletteDim,
+      dim: Color(0xff888888),
+    ),
     'light': (
       paper: paletteText,
       ink: paletteBackground,
@@ -100,11 +111,19 @@ class ReaderPrefs extends ChangeNotifier {
     fit = m['fit'] ?? fit;
     layout = m['layout'] ?? layout;
     recolor = m['recolor'] ?? recolor;
+    highlight = highlightColors.containsKey(m['highlight'])
+        ? m['highlight']
+        : highlight;
   }
 
   void change(void Function() edit) {
     edit();
     notifyListeners();
+    save();
+  }
+
+  /// Keeps the settings without redrawing (nothing on the page changed).
+  void save() {
     setSetting(
       'reader',
       jsonEncode({
@@ -118,12 +137,48 @@ class ReaderPrefs extends ChangeNotifier {
         'fit': fit,
         'layout': layout,
         'recolor': recolor,
+        'highlight': highlight,
       }),
     );
   }
 }
 
 final prefs = ReaderPrefs();
+
+/// Fonts to offer besides Serif, Sans and Mono: iOS's book fonts, or the
+/// families installed on Linux that cover English.
+Future<List<String>> systemFonts() async {
+  if (Platform.isIOS) {
+    return const [
+      'Charter',
+      'Georgia',
+      'Iowan Old Style',
+      'Palatino',
+      'Baskerville',
+      'Avenir Next',
+      'Helvetica Neue',
+      'Menlo',
+    ];
+  }
+  try {
+    final listed = await Process.run('fc-list', [':lang=en', 'family']);
+    return {
+      for (final line in '${listed.stdout}'.split('\n'))
+        if (line.trim().isNotEmpty)
+          line.split(',').first.replaceAll('\\', '').trim(),
+    }.toList()..sort();
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// Highlight colors by name; marks made before colors existed are 'blue'.
+const highlightColors = {
+  'blue': paletteAccent,
+  'yellow': Color(0xffe8b100),
+  'green': Color(0xff2e9e44),
+  'pink': Color(0xffd9367a),
+};
 
 /// One table-of-contents line: where it leads is the engine's business.
 typedef TocEntry = ({String title, int depth, Object target});
@@ -142,6 +197,7 @@ class Mark {
       text = m['text'],
       note = m['note'];
   String get label => pos['label'] as String? ?? '';
+  Color get color => highlightColors[pos['color']] ?? paletteAccent;
 }
 
 Future<List<Mark>> loadMarks(String doc) async => [
@@ -256,7 +312,8 @@ Future<String?> askText(
   );
 }
 
-/// A sheet listing things to jump to; pops with the chosen item.
+/// A sheet listing things to jump to; pops with the chosen item. It opens
+/// scrolled near row `initial` (rows are about 56 pixels high).
 Future<T?> showList<T>(
   BuildContext context, {
   required String title,
@@ -264,40 +321,58 @@ Future<T?> showList<T>(
   required Widget Function(BuildContext, int) row,
   int initial = 0,
   String empty = 'Nothing here yet.',
-}) => showModalBottomSheet<T>(
-  context: context,
-  isScrollControlled: true,
-  showDragHandle: true,
-  constraints: const BoxConstraints(maxWidth: 640),
-  builder: (context) => DraggableScrollableSheet(
-    expand: false,
-    initialChildSize: 0.7,
-    maxChildSize: 0.95,
-    builder: (context, scroll) => Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
-        ),
-        Expanded(
-          child: count == 0
-              ? Center(child: Text(empty))
-              : ListView.builder(
-                  controller: scroll,
-                  itemCount: count,
-                  itemBuilder: row,
-                ),
-        ),
-      ],
+}) {
+  var placed = initial <= 2;
+  return showModalBottomSheet<T>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    constraints: const BoxConstraints(maxWidth: 640),
+    builder: (context) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.7,
+      maxChildSize: 0.95,
+      builder: (context, scroll) {
+        if (!placed) {
+          placed = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!scroll.hasClients) return;
+            scroll.jumpTo(
+              ((initial - 2) * 56.0).clamp(0, scroll.position.maxScrollExtent),
+            );
+          });
+        }
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Expanded(
+              child: count == 0
+                  ? Center(child: Text(empty))
+                  : ListView.builder(
+                      controller: scroll,
+                      itemCount: count,
+                      itemBuilder: row,
+                    ),
+            ),
+          ],
+        );
+      },
     ),
-  ),
-);
+  );
+}
 
 Future<T?> showToc<T>(BuildContext context, List<TocEntry> toc, int current) =>
     showList<T>(
       context,
       title: 'Contents',
       count: toc.length,
+      initial: current,
       empty: 'This book has no table of contents.',
       row: (context, i) => ListTile(
         autofocus: i == current,
@@ -393,18 +468,20 @@ Future<Mark?> showMarks(
   ),
 );
 
-/// What to do with selected text. Returns 'highlight', 'note' or 'copy'.
+/// What to do with a selection: 'highlight', 'note', 'copy', 'lookup' or
+/// 'clear'. An area of a picture has no text to copy or look up.
 class SelectionBar extends StatelessWidget {
   final void Function(String action) onAction;
-  final bool canCopy;
-  const SelectionBar(this.onAction, {super.key, this.canCopy = true});
+  final bool hasText;
+  const SelectionBar(this.onAction, {super.key, this.hasText = true});
 
   @override
   Widget build(BuildContext context) {
     final actions = [
       ('highlight', Icons.border_color, 'Highlight'),
       ('note', Icons.edit_note, 'Note'),
-      if (canCopy) ('copy', Icons.copy, 'Copy'),
+      if (hasText) ('copy', Icons.copy, 'Copy'),
+      if (hasText) ('lookup', Icons.travel_explore, 'Look up'),
       ('clear', Icons.close, 'Cancel'),
     ];
     return LayoutBuilder(
@@ -453,16 +530,226 @@ Future<Mark?> actOnSelection(
     case 'copy':
       await Clipboard.setData(ClipboardData(text: text));
       if (context.mounted) toast(context, 'Copied');
+    case 'lookup':
+      await showLookup(context, text);
     case 'highlight':
-      return addMark(doc, 'highlight', pos, text: text);
+      return addMark(doc, 'highlight', {
+        ...pos,
+        'color': prefs.highlight,
+      }, text: text);
     case 'note':
       final note = await askText(context, 'Note', multiline: true);
       if (note != null) {
-        return addMark(doc, 'highlight', pos, text: text, note: note);
+        return addMark(
+          doc,
+          'highlight',
+          {...pos, 'color': prefs.highlight},
+          text: text,
+          note: note,
+        );
       }
   }
   return null;
 }
+
+/// What a tap on a highlight offers: its color, its note, copying it, or
+/// removing it. Returns true when the highlight was removed.
+Future<bool> markMenu(BuildContext context, Mark mark) async {
+  final action = await showDialog<String>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: Text(mark.note.isEmpty ? 'Highlight' : mark.note),
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Wrap(
+            children: [
+              for (final MapEntry(key: name, value: color)
+                  in highlightColors.entries)
+                IconButton(
+                  tooltip: '${name[0].toUpperCase()}${name.substring(1)}',
+                  onPressed: () => Navigator.pop(context, 'color:$name'),
+                  icon: Icon(
+                    mark.color == color ? Icons.circle : Icons.circle_outlined,
+                    color: color == paletteAccent
+                        ? const Color(0xff1a73e8)
+                        : color,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context, 'note'),
+          child: Text(mark.note.isEmpty ? 'Add a note' : 'Edit the note'),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context, 'copy'),
+          child: const Text('Copy'),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context, 'delete'),
+          child: const Text('Remove highlight'),
+        ),
+      ],
+    ),
+  );
+  if (!context.mounted || action == null) return false;
+  if (action.startsWith('color:')) {
+    final name = action.substring(6);
+    mark.pos['color'] = name;
+    // New highlights take the color chosen last.
+    prefs
+      ..highlight = name
+      ..save();
+    await core('mark_pos', {'id': mark.id, 'pos': mark.pos});
+    return false;
+  }
+  switch (action) {
+    case 'note':
+      final note = await askText(
+        context,
+        'Note',
+        initial: mark.note,
+        multiline: true,
+      );
+      if (note != null) await setNote(mark, note);
+    case 'copy':
+      await Clipboard.setData(ClipboardData(text: mark.text));
+    case 'delete':
+      if (!await confirmDelete(context, mark)) return false;
+      await deleteMark(mark);
+      return true;
+  }
+  return false;
+}
+
+/// A sheet with Wiktionary's definitions and Wikipedia's summary of `text`.
+Future<void> showLookup(BuildContext context, String text) {
+  final found = core('lookup', {'q': text});
+  return showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    constraints: const BoxConstraints(maxWidth: 640),
+    builder: (context) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.6,
+      maxChildSize: 0.95,
+      builder: (context, scroll) => FutureBuilder(
+        future: found,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(child: Text('${snapshot.error}'));
+          }
+          final r = snapshot.data;
+          if (r == null) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final titles = Theme.of(context).textTheme;
+          const dim = TextStyle(color: paletteDim);
+          final wiki = r['wiki'];
+          return ListView(
+            controller: scroll,
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            children: [
+              Text(r['word'], style: titles.titleLarge),
+              for (final sense in r['senses']) ...[
+                const SizedBox(height: 12),
+                Text(
+                  sense['part'] ?? '',
+                  style: dim.copyWith(fontStyle: FontStyle.italic),
+                ),
+                for (final (i, d) in (sense['defs'] as List).indexed)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text('${i + 1}. $d'),
+                  ),
+              ],
+              if (wiki != null) ...[
+                const SizedBox(height: 16),
+                const Divider(),
+                Text('Wikipedia · ${wiki['title']}', style: dim),
+                const SizedBox(height: 6),
+                Text(wiki['extract']),
+                if (wiki['url'] != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: () => launchUrl(
+                        Uri.parse(wiki['url']),
+                        mode: LaunchMode.externalApplication,
+                      ),
+                      child: const Text('Read on Wikipedia'),
+                    ),
+                  ),
+              ],
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
+
+/// A footnote's text, from the link that points at it. True: go there.
+Future<bool> showNote(BuildContext context, String text) async =>
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 640),
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.5,
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    text,
+                    style: TextStyle(
+                      fontFamily: prefs.family(),
+                      fontSize: prefs.size.clamp(14, 22),
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton(
+                    autofocus: true,
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Close'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Go to the note'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    ) ==
+    true;
+
+/// "Back to …" after a jump (a link, the contents, a search hit), until a
+/// few pages have been read there.
+Widget backChip(String label, VoidCallback onPressed) => FilledButton.icon(
+  onPressed: onPressed,
+  icon: const Icon(Icons.undo, size: 18),
+  label: Text(label),
+);
 
 /// A top-bar button. Its label is the tooltip, and the menu entry when the
 /// bar is too narrow for every button.
@@ -512,108 +799,118 @@ class ReaderFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bar = Theme.of(context).colorScheme.surface;
-    return Scaffold(
-      backgroundColor: prefs.paper,
-      body: SafeArea(
-        child: Stack(
-          children: [
-            Positioned.fill(bottom: 22, child: body),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: 22,
-              child: Center(
-                child: Text(
-                  status,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: prefs.dim),
-                ),
-              ),
-            ),
-            if (chrome) ...[
+    // The phone's status bar sits on the paper: dark icons on light paper.
+    return AnnotatedRegion(
+      value: prefs.paper.computeLuminance() > 0.4
+          ? SystemUiOverlayStyle.dark
+          : SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: prefs.paper,
+        body: SafeArea(
+          child: Stack(
+            children: [
+              Positioned.fill(bottom: 22, child: body),
               Positioned(
-                top: 0,
                 left: 0,
                 right: 0,
-                child: Material(
-                  color: bar,
-                  shape: const Border(
-                    bottom: BorderSide(color: paletteLine, width: borderWidth),
-                  ),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      // Back, at least 96 pixels of title, then as many
-                      // buttons as fit; the rest go in a menu.
-                      const button = 48.0;
-                      var fit = ((constraints.maxWidth - button - 96) ~/ button)
-                          .clamp(0, actions.length);
-                      if (fit < actions.length) fit = (fit - 1).clamp(0, fit);
-                      final rest = actions.sublist(fit);
-                      return Row(
-                        children: [
-                          const BackButton(),
-                          Expanded(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                          ),
-                          for (final a in actions.take(fit))
-                            IconButton(
-                              tooltip: a.label,
-                              onPressed: a.onPressed,
-                              isSelected: a.selected,
-                              icon: Icon(a.icon),
-                              selectedIcon: Icon(a.selectedIcon ?? a.icon),
-                            ),
-                          if (rest.isNotEmpty)
-                            PopupMenuButton<ReaderAction>(
-                              tooltip: 'More',
-                              onSelected: (a) => a.onPressed(),
-                              itemBuilder: (context) => [
-                                for (final a in rest)
-                                  PopupMenuItem(
-                                    value: a,
-                                    child: ListTile(
-                                      leading: Icon(a.shown),
-                                      title: Text(a.label),
-                                      contentPadding: EdgeInsets.zero,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                        ],
-                      );
-                    },
+                bottom: 0,
+                height: 22,
+                child: Center(
+                  child: Text(
+                    status,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: prefs.dim),
                   ),
                 ),
               ),
-              if (bottom != null)
+              if (chrome) ...[
                 Positioned(
-                  bottom: 0,
+                  top: 0,
                   left: 0,
                   right: 0,
                   child: Material(
                     color: bar,
                     shape: const Border(
-                      top: BorderSide(color: paletteLine, width: borderWidth),
+                      bottom: BorderSide(
+                        color: paletteLine,
+                        width: borderWidth,
+                      ),
                     ),
-                    child: bottom,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        // Back, at least 96 pixels of title, then as many
+                        // buttons as fit; the rest go in a menu.
+                        const button = 48.0;
+                        var fit =
+                            ((constraints.maxWidth - button - 96) ~/ button)
+                                .clamp(0, actions.length);
+                        if (fit < actions.length) fit = (fit - 1).clamp(0, fit);
+                        final rest = actions.sublist(fit);
+                        return Row(
+                          children: [
+                            const BackButton(),
+                            Expanded(
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                            ),
+                            for (final a in actions.take(fit))
+                              IconButton(
+                                tooltip: a.label,
+                                onPressed: a.onPressed,
+                                isSelected: a.selected,
+                                icon: Icon(a.icon),
+                                selectedIcon: Icon(a.selectedIcon ?? a.icon),
+                              ),
+                            if (rest.isNotEmpty)
+                              PopupMenuButton<ReaderAction>(
+                                tooltip: 'More',
+                                onSelected: (a) => a.onPressed(),
+                                itemBuilder: (context) => [
+                                  for (final a in rest)
+                                    PopupMenuItem(
+                                      value: a,
+                                      child: ListTile(
+                                        leading: Icon(a.shown),
+                                        title: Text(a.label),
+                                        contentPadding: EdgeInsets.zero,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                          ],
+                        );
+                      },
+                    ),
                   ),
                 ),
+                if (bottom != null)
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: Material(
+                      color: bar,
+                      shape: const Border(
+                        top: BorderSide(color: paletteLine, width: borderWidth),
+                      ),
+                      child: bottom,
+                    ),
+                  ),
+              ],
+              if (floating != null)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 64,
+                  child: Center(child: floating),
+                ),
             ],
-            if (floating != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 64,
-                child: Center(child: floating),
-              ),
-          ],
+          ),
         ),
       ),
     );
@@ -659,25 +956,25 @@ Future<void> showReaderSettings(BuildContext context, {required bool flow}) =>
             void Function(T) set,
           ) => Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Row(
-              children: [
-                SizedBox(width: 110, child: Text(label)),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: SegmentedButton<T>(
-                      showSelectedIcon: false,
-                      segments: [
-                        for (final o in options.entries)
-                          ButtonSegment(value: o.key, label: Text(o.value)),
-                      ],
-                      selected: {value},
-                      onSelectionChanged: (s) =>
-                          prefs.change(() => set(s.first)),
-                    ),
+            // The buttons go under the label when they don't fit beside it.
+            child: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                runSpacing: 6,
+                children: [
+                  SizedBox(width: 110, child: Text(label)),
+                  SegmentedButton<T>(
+                    showSelectedIcon: false,
+                    segments: [
+                      for (final o in options.entries)
+                        ButtonSegment(value: o.key, label: Text(o.value)),
+                    ],
+                    selected: {value},
+                    onSelectionChanged: (s) => prefs.change(() => set(s.first)),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           );
           return SingleChildScrollView(
@@ -692,18 +989,34 @@ Future<void> showReaderSettings(BuildContext context, {required bool flow}) =>
               children: [
                 choice(
                   'Theme',
-                  const {'dark': 'Dark', 'light': 'Light', 'sepia': 'Sepia'},
+                  const {
+                    'dark': 'Dark',
+                    'black': 'Black',
+                    'light': 'Light',
+                    'sepia': 'Sepia',
+                  },
                   prefs.theme,
                   (v) => prefs.theme = v,
                 ),
                 if (flow) ...[
-                  choice(
-                    'Font',
-                    {for (final f in ReaderPrefs.fonts) f: f},
-                    ReaderPrefs.fonts.contains(prefs.font)
-                        ? prefs.font
-                        : 'Serif',
-                    (v) => prefs.font = v,
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        const SizedBox(width: 110, child: Text('Font')),
+                        Flexible(
+                          child: OutlinedButton(
+                            onPressed: () => _pickFont(context),
+                            child: Text(
+                              prefs.font,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontFamily: prefs.family()),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   slider(
                     'Text size',
@@ -767,6 +1080,29 @@ Future<void> showReaderSettings(BuildContext context, {required bool flow}) =>
         },
       ),
     );
+
+Future<void> _pickFont(BuildContext context) async {
+  final fonts = [...ReaderPrefs.fonts, ...await systemFonts()];
+  if (!context.mounted) return;
+  final chosen = await showList<String>(
+    context,
+    title: 'Font',
+    count: fonts.length,
+    initial: math.max(0, fonts.indexOf(prefs.font)),
+    row: (context, i) => ListTile(
+      autofocus: fonts[i] == prefs.font,
+      selected: fonts[i] == prefs.font,
+      selectedTileColor: paletteAccent,
+      selectedColor: paletteText,
+      title: Text(
+        fonts[i],
+        style: TextStyle(fontFamily: prefs.family(fonts[i]), fontSize: 18),
+      ),
+      onTap: () => Navigator.pop(context, fonts[i]),
+    ),
+  );
+  if (chosen != null) prefs.change(() => prefs.font = chosen);
+}
 
 /// A dialog listing keyboard shortcuts as (keys, action) rows.
 Future<void> showShortcuts(BuildContext context, List<(String, String)> keys) =>

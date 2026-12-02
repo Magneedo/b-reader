@@ -24,11 +24,17 @@ The iOS workflow builds an unsigned device IPA. On macOS with Xcode, run `script
 
 In Settings, enter your FreshRSS server, username, and API password. Enable API access in FreshRSS first. Enter your OPDS server address to sync the book catalog; optional credentials are supported.
 
+Use **Add a feed** in the feed list to subscribe by a feed's or a website's address. Tap a feed's title (or press `e`) to rename it, move it to another category, load its full text, mark it read, or unsubscribe; these changes are made in FreshRSS. In an article, Space at the end goes on to the next one.
+
 Signing out clears cached feed articles and pending feed changes, while keeping their annotations for export. Large catalogs may report a partial sync; entries already saved remain available.
 
 Use **Library → Add files** to open local books, or pass a file to `breader /path/to/book.epub`. EPUB, DRM-free MOBI/AZW3, FB2, text, Markdown, and HTML use the reflowable reader. MuPDF handles PDF, XPS, and fixed-layout EPUB. CBZ, CBR, CB7, CBT, and image folders use the comic reader. Unusual ebook CSS may lose formatting. DRM, KFX, and DjVu are unsupported.
 
 Press `?` for keyboard shortcuts. Use Space or arrow keys to turn pages, `/` to search, `s` for reading settings, `b` for a bookmark, and `m` for saved annotations. Mouse drags select text; touch swipes turn pages. Select an area to highlight or annotate comics and scanned PDFs. PDF and comic readers support single pages, spreads, vertical scroll, zoom, and right-to-left order.
+
+Tap a highlight to change its color or note. **Look up** on selected text shows its Wiktionary definitions and Wikipedia summary; the selected text is sent to Wikimedia. A footnote opens in a sheet; after following a link or jumping from the contents, a search hit or the slider, **Back** (or Backspace) returns to where you were.
+
+On iOS, books, PDFs and comics can also be opened in B-Reader from Files, Safari, Mail and other apps; B-Reader keeps its own copy.
 
 On Linux, choose an export folder in Settings to write one Markdown note per annotated document. Exports include the title and a unique database identity; only this installation's marked export files are updated or removed. Choose a dedicated folder within your Vault if you edit your own notes separately. Feed text and downloaded books are available offline; article pictures use a disposable 512 MiB cache. Book annotations and positions do not sync across devices yet.
 

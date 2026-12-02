@@ -29,7 +29,8 @@ pub fn books(a: &Value) -> Result<Value> {
     let mut values = vec![];
     match a["show"].as_str() {
         Some("downloaded") => filter += " AND path IS NOT NULL",
-        Some("reading") => filter += " AND opened > 0 AND progress < 0.99",
+        Some("reading") => filter += " AND opened > 0 AND progress < 0.99 AND NOT finished",
+        Some("finished") => filter += " AND finished",
         _ => {}
     }
     let query = db::fts_query(a["q"].as_str().unwrap_or(""));
@@ -37,14 +38,19 @@ pub fn books(a: &Value) -> Result<Value> {
         filter += " AND id IN (SELECT CAST(substr(doc, 2) AS INTEGER) FROM search WHERE search MATCH ? AND doc LIKE 'b%')";
         values.push(query);
     }
+    // Calibre-Web names a series "Name [2]": by name, then by number.
+    let series =
+        "series = '', rtrim(substr(series, 1, instr(series || ' [', ' [') - 1)) COLLATE NOCASE,
+        CAST(substr(series, instr(series, ' [') + 2) AS REAL), title COLLATE NOCASE";
     let order = match a["sort"].as_str() {
-        Some("title") => "title COLLATE NOCASE",
-        Some("author") => "author COLLATE NOCASE, series COLLATE NOCASE, title COLLATE NOCASE",
-        _ => "opened DESC, added DESC, id DESC",
+        Some("title") => "title COLLATE NOCASE".to_string(),
+        Some("author") => format!("author COLLATE NOCASE, {series}"),
+        Some("series") => series.to_string(),
+        _ => "opened DESC, added DESC, id DESC".to_string(),
     };
     let db = db();
     let mut stmt = db.prepare(&format!(
-        "SELECT id, title, author, series, description, path, remote IS NOT NULL, progress, opened FROM books WHERE {filter} ORDER BY {order}"
+        "SELECT id, title, author, series, description, path, remote IS NOT NULL, progress, opened, finished FROM books WHERE {filter} ORDER BY {order}"
     ))?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(values), |r| {
@@ -54,6 +60,7 @@ pub fn books(a: &Value) -> Result<Value> {
                 "series": r.get::<_, String>(3)?, "description": r.get::<_, String>(4)?,
                 "format": path.as_deref().map(|p| book::extension(Path::new(p))), "downloaded": path.is_some(),
                 "remote": r.get::<_, bool>(6)?, "progress": r.get::<_, f64>(7)?, "opened": r.get::<_, i64>(8)?,
+                "finished": r.get::<_, bool>(9)?,
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -208,6 +215,14 @@ pub fn image(url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub fn set_finished(id: i64, finished: bool) -> Result<Value> {
+    db().execute(
+        "UPDATE books SET finished = ? WHERE id = ?",
+        params![finished, id],
+    )?;
+    Ok(json!({}))
+}
+
 pub fn set_position(a: &Value) -> Result<Value> {
     db().execute(
         "UPDATE books SET position = ?, progress = ? WHERE id = ?",
@@ -339,6 +354,15 @@ pub fn mark_add(a: &Value) -> Result<Value> {
 
 pub fn mark_note(id: i64, note: &str) -> Result<Value> {
     db().execute("UPDATE marks SET note = ? WHERE id = ?", params![note, id])?;
+    Ok(json!({}))
+}
+
+/// Replaces where a mark is and how it looks (its highlight color).
+pub fn mark_pos(a: &Value) -> Result<Value> {
+    db().execute(
+        "UPDATE marks SET pos = ? WHERE id = ?",
+        params![a["pos"].to_string(), crate::int(a, "id")?],
+    )?;
     Ok(json!({}))
 }
 

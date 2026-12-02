@@ -23,6 +23,72 @@ String _ago(int seconds) {
   return '${date.year}-${'${date.month}'.padLeft(2, '0')}-${'${date.day}'.padLeft(2, '0')}';
 }
 
+/// A picture from the web (a feed's icon, an article's lead picture) out of
+/// the core's cache; an empty square while it loads or if it fails.
+class WebPicture extends StatefulWidget {
+  final String url;
+  final double size;
+  const WebPicture(this.url, {super.key, required this.size});
+
+  @override
+  State<WebPicture> createState() => _WebPictureState();
+}
+
+class _WebPictureState extends State<WebPicture> {
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(WebPicture old) {
+    super.didUpdateWidget(old);
+    if (old.url != widget.url) {
+      _bytes = null;
+      _load();
+    }
+  }
+
+  /// Fast scrolling can fill the core's picture queue; a refused picture is
+  /// asked for again a few times while it is still shown.
+  Future<void> _load([int attempt = 0]) async {
+    final url = widget.url;
+    if (url.isEmpty) return;
+    try {
+      final bytes = await core('image', {'url': url}) as Uint8List;
+      if (mounted && url == widget.url) setState(() => _bytes = bytes);
+    } catch (e) {
+      if (attempt < 3 && '$e'.contains('busy')) {
+        await Future.delayed(const Duration(seconds: 2));
+        if (mounted && url == widget.url) _load(attempt + 1);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = widget.size, bytes = _bytes;
+    final empty = SizedBox.square(dimension: size);
+    if (bytes == null) return empty;
+    return ClipRRect(
+      borderRadius: cornerRadius(context, size < 24 ? 3 : 8),
+      child: Image.memory(
+        bytes,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        // Twice the box: a landscape picture still covers it sharply.
+        cacheWidth: (2 * size * MediaQuery.devicePixelRatioOf(context)).ceil(),
+        errorBuilder: (_, _, _) => empty,
+      ),
+    );
+  }
+}
+
 class FeedsPage extends StatefulWidget {
   const FeedsPage({super.key});
 
@@ -251,6 +317,7 @@ class FeedsPageState extends State<FeedsPage> {
     ('r', 'Sync'),
     ('Shift+A', 'Mark all read'),
     ('u  a  f', 'Show unread / all / starred'),
+    ('e', 'This feed: full text, rename, move, unsubscribe'),
   ];
 
   /// Page shortcuts, from the shell. Returns whether the key was used.
@@ -285,6 +352,11 @@ class FeedsPageState extends State<FeedsPage> {
         _scope(feed: _feed, category: _category, show: 'all');
       case LogicalKeyboardKey.keyF:
         _scope(show: 'starred');
+      case LogicalKeyboardKey.keyE:
+        final feed = _feeds
+            .where((f) => f['id'] == (_feed ?? article?['feed']))
+            .firstOrNull;
+        if (feed != null) _feedMenu(feed);
       default:
         return false;
     }
@@ -292,28 +364,39 @@ class FeedsPageState extends State<FeedsPage> {
   }
 
   Widget _sidebar(BuildContext context) {
+    void closeDrawer() {
+      if (Scaffold.maybeOf(context)?.isDrawerOpen ?? false) {
+        Navigator.pop(context);
+      }
+    }
+
     Widget row(
+      Widget icon,
       String title,
       int count,
       bool selected,
       VoidCallback onTap, {
       double indent = 0,
       VoidCallback? onMenu,
-    }) => ListTile(
-      dense: true,
-      selected: selected,
-      selectedTileColor: paletteAccent,
-      selectedColor: paletteText,
-      contentPadding: EdgeInsets.only(left: 16 + indent, right: 12),
-      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: count > 0 ? Text('$count') : null,
-      onTap: () {
-        onTap();
-        if (Scaffold.maybeOf(context)?.isDrawerOpen ?? false) {
-          Navigator.pop(context);
-        }
-      },
-      onLongPress: onMenu,
+    }) => GestureDetector(
+      onSecondaryTap: onMenu,
+      child: ListTile(
+        dense: true,
+        selected: selected,
+        selectedTileColor: paletteAccent,
+        selectedColor: paletteText,
+        contentPadding: EdgeInsets.only(left: 16 + indent, right: 12),
+        minLeadingWidth: 18,
+        horizontalTitleGap: 10,
+        leading: SizedBox.square(dimension: 18, child: Center(child: icon)),
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: count > 0 ? Text('$count') : null,
+        onTap: () {
+          onTap();
+          closeDrawer();
+        },
+        onLongPress: onMenu,
+      ),
     );
     final categories = <String, List<Map<String, dynamic>>>{};
     for (final feed in _feeds) {
@@ -322,12 +405,14 @@ class FeedsPageState extends State<FeedsPage> {
     return ListView(
       children: [
         row(
+          const Icon(Icons.inbox_outlined, size: 18),
           'All articles',
           _unread,
           _feed == null && _category == null && _show != 'starred',
           () => _scope(),
         ),
         row(
+          const Icon(Icons.star_border, size: 18),
           'Starred',
           _starred,
           _show == 'starred',
@@ -336,6 +421,7 @@ class FeedsPageState extends State<FeedsPage> {
         for (final entry in categories.entries) ...[
           if (entry.key.isNotEmpty)
             row(
+              const Icon(Icons.folder_outlined, size: 18),
               entry.key,
               entry.value.fold(0, (n, f) => n + (f['unread'] as int)),
               _category == entry.key,
@@ -343,6 +429,7 @@ class FeedsPageState extends State<FeedsPage> {
             ),
           for (final feed in entry.value)
             row(
+              _feedIcon(feed['id']),
               feed['title'],
               feed['unread'],
               _feed == feed['id'],
@@ -351,37 +438,251 @@ class FeedsPageState extends State<FeedsPage> {
               onMenu: () => _feedMenu(feed),
             ),
         ],
+        row(const Icon(Icons.add, size: 18), 'Add a feed', 0, false, () {
+          WidgetsBinding.instance.addPostFrameCallback((_) => _addFeed());
+        }),
       ],
     );
   }
 
-  /// Per-feed choice: always fetch the whole article from the site.
-  Future<void> _feedMenu(Map<String, dynamic> feed) async {
-    final key = 'fulltext:${feed['id']}';
-    final on = (await getSetting(key)) == '1';
-    if (!mounted) return;
-    final change = await showDialog<bool>(
+  /// A feed's icon from the server, or a generic one.
+  Widget _feedIcon(String? id, {double size = 18}) {
+    final String icon =
+        (_feeds.where((f) => f['id'] == id).firstOrNull ?? const {})['icon'] ??
+        '';
+    return icon.isEmpty
+        ? Icon(Icons.rss_feed, size: size, color: paletteDim)
+        : WebPicture(icon, size: size);
+  }
+
+  List<String> get _categories => {
+    for (final f in _feeds)
+      if ('${f['category']}'.isNotEmpty) f['category'] as String,
+  }.toList();
+
+  /// Subscribes to a feed by its address or its site's.
+  Future<void> _addFeed() async {
+    final url = TextEditingController();
+    final categories = _categories;
+    var category = categories.firstOrNull ?? '';
+    final added = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(feed['title']),
-        content: Text(
-          on
-              ? 'Articles of this feed load their full text from the site.'
-              : 'For feeds that only send a summary: load the full text of each article from the site, also for reading offline.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('Add a feed'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: url,
+                  autofocus: true,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Feed or website address',
+                  ),
+                  onSubmitted: (_) => Navigator.pop(context, true),
+                ),
+                if (categories.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: category,
+                    decoration: const InputDecoration(labelText: 'Category'),
+                    items: [
+                      for (final c in categories)
+                        DropdownMenuItem(value: c, child: Text(c)),
+                    ],
+                    onChanged: (c) => category = c ?? category,
+                  ),
+                ],
+              ],
+            ),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, !on),
-            child: Text(on ? 'Turn off full text' : 'Always load full text'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Add'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (added != true || url.text.trim().isEmpty || !mounted) return;
+    toast(context, 'Adding…');
+    try {
+      final feed = await core('feeds_subscribe', {
+        'url': url.text,
+        'category': category,
+      });
+      if (mounted) toast(context, 'Added ${feed['title'] ?? 'the feed'}');
+      await sync();
+      if (mounted) _scope(feed: feed['id']);
+    } catch (e) {
+      if (mounted) toast(context, 'Could not add the feed: $e');
+    }
+  }
+
+  /// What can be done with one feed: full text, rename, move, mark read,
+  /// unsubscribe. Changes go to the server.
+  Future<void> _feedMenu(Map<String, dynamic> feed) async {
+    final String id = feed['id'], title = feed['title'];
+    final key = 'fulltext:$id';
+    var full = (await getSetting(key)) == '1';
+    if (!mounted) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 560),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  _feedIcon(id, size: 24),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                ],
+              ),
+              if ('${feed['site']}'.isNotEmpty)
+                Text(
+                  Uri.tryParse(feed['site'])?.host ?? feed['site'],
+                  style: const TextStyle(color: paletteDim),
+                ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Always load the full text'),
+                subtitle: const Text(
+                  'For feeds that only send a summary; also kept for reading offline.',
+                ),
+                value: full,
+                onChanged: (on) {
+                  setState(() => full = on);
+                  setSetting(key, on ? '1' : '0');
+                },
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton(
+                    onPressed: () => Navigator.pop(context, 'rename'),
+                    child: const Text('Rename'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => Navigator.pop(context, 'move'),
+                    child: const Text('Move to category'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => Navigator.pop(context, 'read'),
+                    child: const Text('Mark all read'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => Navigator.pop(context, 'unsubscribe'),
+                    child: const Text('Unsubscribe'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    Future<void> edit(Map<String, Object?> change, String done) async {
+      try {
+        await core('feed_edit', {'id': id, ...change});
+        if (mounted) toast(context, done);
+      } catch (e) {
+        if (mounted) toast(context, 'Not changed: $e');
+      }
+      await reload();
+    }
+
+    switch (action) {
+      case 'rename':
+        final name = await askText(context, 'Rename', initial: title);
+        if (name != null && name.trim().isNotEmpty && name.trim() != title) {
+          await edit({'title': name.trim()}, 'Renamed');
+        }
+      case 'move':
+        final category = await _pickCategory(feed['category']);
+        if (category != null && category != feed['category']) {
+          await edit({'category': category}, 'Moved to $category');
+        }
+      case 'read':
+        _scope(feed: id);
+        await _readAll();
+      case 'unsubscribe':
+        final sure = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            content: Text(
+              'Unsubscribe from “$title”? FreshRSS deletes its articles. Highlights and notes are kept.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Unsubscribe'),
+              ),
+            ],
+          ),
+        );
+        if (sure != true) return;
+        try {
+          await core('feed_unsubscribe', {'id': id});
+          if (_feed == id) _scope();
+        } catch (e) {
+          if (mounted) toast(context, 'Not unsubscribed: $e');
+        }
+        await reload();
+    }
+  }
+
+  /// An existing category, or a new one typed in.
+  Future<String?> _pickCategory(String current) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Move to category'),
+        children: [
+          for (final c in _categories)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, c),
+              child: Text(c == current ? '$c  ✓' : c),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, '\u0000new'),
+            child: const Text('New category…'),
           ),
         ],
       ),
     );
-    if (change != null) await setSetting(key, change ? '1' : '0');
+    if (choice != '\u0000new' || !mounted) return choice;
+    final name = await askText(context, 'New category', action: 'Move');
+    return name == null || name.trim().isEmpty ? null : name.trim();
   }
 
   Widget _row(BuildContext context, int i) {
@@ -422,50 +723,76 @@ class FeedsPageState extends State<FeedsPage> {
             child: Row(
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        a['title'],
+                  // A title too long for one line takes two, and the
+                  // excerpt one.
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final style = TextStyle(
+                        fontWeight: read ? FontWeight.normal : FontWeight.bold,
+                        color: color,
+                        fontSize: 15,
+                      );
+                      final measure = TextPainter(
+                        text: TextSpan(text: a['title'], style: style),
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: read
-                              ? FontWeight.normal
-                              : FontWeight.bold,
-                          color: color,
-                          fontSize: 15,
-                        ),
-                      ),
-                      Text(
-                        '${a['feedTitle']} · ${_ago(a['published'])}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: selected ? paletteText : paletteDim,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Expanded(
-                        child: Text(
-                          a['excerpt'],
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: selected ? paletteText : paletteDim,
-                            height: 1.25,
+                        textDirection: TextDirection.ltr,
+                        textScaler: MediaQuery.textScalerOf(context),
+                      )..layout(maxWidth: constraints.maxWidth);
+                      final long = measure.didExceedMaxLines;
+                      measure.dispose();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            a['title'],
+                            maxLines: long ? 2 : 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: style.copyWith(height: 1.2),
                           ),
-                        ),
-                      ),
-                    ],
+                          Row(
+                            children: [
+                              _feedIcon(a['feed'], size: 14),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  '${a['feedTitle']} · ${_ago(a['published'])}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: selected ? paletteText : paletteDim,
+                                  ),
+                                ),
+                              ),
+                              if (starred)
+                                const Padding(
+                                  padding: EdgeInsets.only(left: 6),
+                                  child: Icon(Icons.star, size: 14),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Expanded(
+                            child: Text(
+                              a['excerpt'],
+                              maxLines: long ? 1 : 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: selected ? paletteText : paletteDim,
+                                height: 1.25,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
-                if (starred)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 8),
-                    child: Icon(Icons.star, size: 18),
+                if ('${a['thumb'] ?? ''}'.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: WebPicture(a['thumb'], size: 68),
                   ),
               ],
             ),
@@ -515,11 +842,29 @@ class FeedsPageState extends State<FeedsPage> {
                     ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      // A feed's title opens what can be done with it.
+                      child: Builder(
+                        builder: (context) {
+                          final feed = _feeds
+                              .where((f) => f['id'] == _feed)
+                              .firstOrNull;
+                          final text = Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          );
+                          if (feed == null || _show == 'starred') return text;
+                          return TextButton.icon(
+                            onPressed: () => _feedMenu(feed),
+                            iconAlignment: IconAlignment.end,
+                            icon: const Icon(Icons.expand_more),
+                            label: text,
+                          );
+                        },
+                      ),
                     ),
                   ),
                   if (_show != 'starred')
@@ -811,6 +1156,13 @@ class _ArticleReaderState extends State<ArticleReader> {
     }
   }
 
+  void _copyLink() {
+    final url = _article?['url'] as String? ?? '';
+    if (url.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: url));
+    toast(context, 'Link copied');
+  }
+
   @override
   Widget build(BuildContext context) {
     final a = _article;
@@ -894,7 +1246,12 @@ class _ArticleReaderState extends State<ArticleReader> {
           selected: _full,
         ),
         ReaderAction(Icons.open_in_browser, 'Open in the browser', _browser),
+        ReaderAction(Icons.link, 'Copy the link', _copyLink),
       ],
+      // Space at the end of an article goes on to the next one.
+      beyond: (step) {
+        if (step > 0) _step(1);
+      },
       keys: {
         LogicalKeyboardKey.keyN: () => _step(1),
         LogicalKeyboardKey.keyP: () => _step(-1),
@@ -902,6 +1259,7 @@ class _ArticleReaderState extends State<ArticleReader> {
         LogicalKeyboardKey.keyO: _browser,
         LogicalKeyboardKey.keyA: _star,
         LogicalKeyboardKey.keyU: _unread,
+        LogicalKeyboardKey.keyY: _copyLink,
       },
       keyHelp: const [
         ('n  p', 'Next / previous article'),
@@ -909,6 +1267,8 @@ class _ArticleReaderState extends State<ArticleReader> {
         ('o', 'Open in the browser'),
         ('a', 'Star'),
         ('u', 'Keep unread and close'),
+        ('y', 'Copy the link'),
+        ('Space at the end', 'Next article'),
       ],
     );
   }
