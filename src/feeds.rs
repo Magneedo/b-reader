@@ -153,19 +153,22 @@ fn ids(stream: &str, exclude: Option<&str>) -> Result<HashSet<i64>> {
             query.push(("c", &continuation));
         }
         let v: Value = serde_json::from_str(&get("stream/items/ids", &query)?)?;
-        out.extend(
-            v["itemRefs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|r| r["id"].as_str()?.parse::<i64>().ok()),
-        );
-        match v["continuation"].as_str() {
-            Some(c) if !c.is_empty() => continuation = c.to_string(),
-            _ => break,
+        // Missing ids are treated as read or unstarred. Never reconcile a partial list.
+        for item in v["itemRefs"].as_array().context("invalid article list")? {
+            let id = item["id"]
+                .as_str()
+                .and_then(|id| id.parse::<i64>().ok())
+                .context("invalid article id")?;
+            out.insert(id);
+        }
+        match v.get("continuation") {
+            None => return Ok(out),
+            Some(Value::String(c)) if c.is_empty() => return Ok(out),
+            Some(Value::String(c)) if c != &continuation => continuation.clone_from(c),
+            _ => bail!("invalid article list continuation"),
         }
     }
-    Ok(out)
+    bail!("too many article pages to sync safely")
 }
 
 /// Sends queued changes. Later changes to the same article and tag win.
@@ -210,7 +213,9 @@ fn push_locked() -> Result<Value> {
                 (if set { "a" } else { "r" }, tag.clone()),
             ];
             form.extend(chunk.iter().map(|id| ("i", id.to_string())));
-            post("edit-tag", &form)?;
+            if post("edit-tag", &form)?.trim() != "OK" {
+                bail!("the server did not confirm the article changes");
+            }
             sent += chunk.len();
         }
     }
@@ -384,6 +389,15 @@ pub fn sync() -> Result<Value> {
     push_locked()?;
     let subscriptions: Value =
         serde_json::from_str(&get("subscription/list", &[("output", "json")])?)?;
+    let subscriptions = subscriptions["subscriptions"]
+        .as_array()
+        .context("invalid feed list")?;
+    if subscriptions
+        .iter()
+        .any(|s| s["id"].as_str().is_none_or(str::is_empty))
+    {
+        bail!("invalid feed id");
+    }
     let unread = ids(READING_LIST, Some(READ))?;
     let starred = ids(STARRED, None)?;
 
@@ -448,11 +462,7 @@ pub fn sync() -> Result<Value> {
         let mut db = db();
         let tx = db.transaction()?;
         tx.execute("DELETE FROM feeds", [])?;
-        for s in subscriptions["subscriptions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
+        for s in subscriptions {
             tx.execute(
                 "INSERT OR REPLACE INTO feeds(id, title, url, site, category, icon) VALUES (?, ?, ?, ?, ?, ?)",
                 params![
@@ -465,15 +475,15 @@ pub fn sync() -> Result<Value> {
                 ],
             )?;
         }
+        let mut update =
+            tx.prepare_cached("UPDATE articles SET read = ?, starred = ? WHERE id = ?")?;
         for (id, (was_read, was_starred)) in &have {
             let (read, star) = (!unread.contains(id), starred.contains(id));
             if read != *was_read || star != *was_starred {
-                tx.execute(
-                    "UPDATE articles SET read = ?, starred = ? WHERE id = ?",
-                    params![read, star, id],
-                )?;
+                update.execute(params![read, star, id])?;
             }
         }
+        drop(update);
         // Changes made during HTTP requests are newer than this snapshot.
         // Keep them visible and queued until a later push acknowledges them.
         tx.execute_batch(
@@ -664,26 +674,18 @@ fn set_tags(
     read: Option<bool>,
     starred: Option<bool>,
 ) -> Result<()> {
+    let mut set_read = db.prepare_cached("UPDATE articles SET read = ? WHERE id = ?")?;
+    let mut set_star = db.prepare_cached("UPDATE articles SET starred = ? WHERE id = ?")?;
+    let mut queue =
+        db.prepare_cached("INSERT INTO actions(article, tag, set_) VALUES (?, ?, ?)")?;
     for id in ids {
         if let Some(read) = read {
-            db.execute(
-                "UPDATE articles SET read = ? WHERE id = ?",
-                params![read, id],
-            )?;
-            db.execute(
-                "INSERT INTO actions(article, tag, set_) VALUES (?, ?, ?)",
-                params![id, READ, read],
-            )?;
+            set_read.execute(params![read, id])?;
+            queue.execute(params![id, READ, read])?;
         }
         if let Some(starred) = starred {
-            db.execute(
-                "UPDATE articles SET starred = ? WHERE id = ?",
-                params![starred, id],
-            )?;
-            db.execute(
-                "INSERT INTO actions(article, tag, set_) VALUES (?, ?, ?)",
-                params![id, STARRED, starred],
-            )?;
+            set_star.execute(params![starred, id])?;
+            queue.execute(params![id, STARRED, starred])?;
         }
     }
     Ok(())
