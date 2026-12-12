@@ -213,12 +213,12 @@ pub fn now() -> i64 {
 
 /// Replaces what is indexed for one document part.
 pub fn index(db: &Connection, doc: &str, part: &str, title: &str, body: &str) -> Result<()> {
-    db.execute(
+    db.prepare_cached(
         "INSERT INTO search_rows(title, body, doc, part) VALUES (?, ?, ?, ?)
          ON CONFLICT(doc, part) DO UPDATE SET title=excluded.title, body=excluded.body
          WHERE title != excluded.title OR body != excluded.body",
-        [title, body, doc, part],
-    )?;
+    )?
+    .execute([title, body, doc, part])?;
     Ok(())
 }
 

@@ -97,10 +97,13 @@ pub type Callback = extern "C" fn(task: u64, ptr: *mut u8, len: usize);
 /// `ptr` must point to `len` readable bytes for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn br_call(task: u64, cb: Callback, ptr: *const u8, len: usize) {
-    let request = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    // Parse once while the caller still owns the buffer. The queued value
+    // owns all strings, so the worker never borrows foreign memory.
+    let request = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(ptr, len) });
     // Quick calls (settings, lists, positions, pages) keep two workers of
     // their own while servers, imports and pictures occupy the others.
-    let class = match serde_json::from_slice::<Value>(&request) {
+    let request = request.map_err(|_| "invalid request");
+    let class = match &request {
         Ok(v) => match v["m"].as_str() {
             Some("image" | "book_cover") => Class::Picture,
             Some(
@@ -114,7 +117,7 @@ pub unsafe extern "C" fn br_call(task: u64, cb: Callback, ptr: *const u8, len: u
         Err(_) => Class::Quick,
     };
     if !enqueue(class, move || {
-        let result = std::panic::catch_unwind(|| handle(&request))
+        let result = std::panic::catch_unwind(|| handle(request.map_err(anyhow::Error::msg)?))
             .unwrap_or_else(|_| Err(anyhow!("internal error")));
         answer(task, cb, result);
     }) {
@@ -152,8 +155,7 @@ pub unsafe extern "C" fn br_free(ptr: *mut u8, len: usize) {
     drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) });
 }
 
-fn handle(request: &[u8]) -> Result<Reply> {
-    let v: Value = serde_json::from_slice(request)?;
+fn handle(v: Value) -> Result<Reply> {
     let method = v["m"].as_str().context("no method")?;
     call(method, &v["a"])
 }

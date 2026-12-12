@@ -144,6 +144,7 @@ fn post(path: &str, form: &[(&str, String)]) -> Result<String> {
 fn ids(stream: &str, exclude: Option<&str>) -> Result<HashSet<i64>> {
     let mut out = HashSet::new();
     let mut continuation = String::new();
+    let mut seen = HashSet::new();
     for _ in 0..50 {
         let mut query = vec![("output", "json"), ("s", stream), ("n", "10000")];
         if let Some(x) = exclude {
@@ -164,7 +165,7 @@ fn ids(stream: &str, exclude: Option<&str>) -> Result<HashSet<i64>> {
         match v.get("continuation") {
             None => return Ok(out),
             Some(Value::String(c)) if c.is_empty() => return Ok(out),
-            Some(Value::String(c)) if c != &continuation => continuation.clone_from(c),
+            Some(Value::String(c)) if seen.insert(c.clone()) => continuation.clone_from(c),
             _ => bail!("invalid article list continuation"),
         }
     }
@@ -417,19 +418,24 @@ pub fn sync() -> Result<Value> {
         let form: Vec<(&str, String)> = chunk.iter().map(|id| ("i", id.to_string())).collect();
         let v: Value = serde_json::from_str(&post("stream/items/contents?output=json", &form)?)?;
         // HTML extraction belongs outside the database critical section.
-        let prepared: Vec<_> = v["items"]
+        let mut requested: HashSet<_> = chunk.iter().copied().collect();
+        let prepared = v["items"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| {
+            .context("invalid article contents")?
+            .iter()
+            .map(|item| {
                 let id = item["id"]
                     .as_str()
-                    .and_then(|s| i64::from_str_radix(s.rsplit('/').next()?, 16).ok())?;
+                    .and_then(|s| i64::from_str_radix(s.rsplit('/').next()?, 16).ok())
+                    .context("invalid article content id")?;
+                if !requested.remove(&id) {
+                    bail!("unexpected or duplicate article");
+                }
                 let content = item["summary"]["content"]
                     .as_str()
                     .or(item["content"]["content"].as_str())
                     .unwrap_or("");
-                Some((
+                Ok((
                     item,
                     id,
                     plain(item["title"].as_str().unwrap_or(""))
@@ -439,7 +445,7 @@ pub fn sync() -> Result<Value> {
                     plain(content),
                 ))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let mut db = db();
         let tx = db.transaction()?;
         for (item, id, title, content, body) in prepared {
@@ -447,9 +453,10 @@ pub fn sync() -> Result<Value> {
                 .as_str()
                 .or(item["alternate"][0]["href"].as_str())
                 .unwrap_or("");
-            tx.execute(
-                "INSERT OR REPLACE INTO articles(id, feed, title, author, url, published, content, read, starred)
+            tx.prepare_cached(
+                "INSERT INTO articles(id, feed, title, author, url, published, content, read, starred)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )?.execute(
                 params![id, item["origin"]["streamId"].as_str().unwrap_or(""), title, item["author"].as_str().unwrap_or(""), url,
                     item["published"].as_i64().unwrap_or(0), content, !unread.contains(&id), starred.contains(&id)],
             )?;

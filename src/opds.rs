@@ -124,7 +124,12 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
     let (mut entries, mut feeds) = (vec![], vec![]);
     for link in named(root, "link") {
         if link.attribute("rel") == Some("next") {
-            feeds.extend(link.attribute("href").and_then(|h| net::join(base, h)));
+            let next = link
+                .attribute("href")
+                .filter(|h| !h.trim().is_empty())
+                .and_then(|h| net::join(base, h))
+                .context("invalid next catalog page")?;
+            feeds.push(next);
         }
     }
     for entry in named(root, "entry") {
@@ -221,47 +226,43 @@ pub fn sync() -> Result<Value> {
         format!("https://{root}")
     };
     // People type the site's address; the catalog is usually at /opds.
-    let (root, first) = match fetch(&root).and_then(|t| parse(&root, &t).map(|_| t)) {
-        Ok(text) => (root, text),
+    let read = |url: &str| parse(url, &fetch(url)?);
+    let (root, first) = match read(&root) {
+        Ok(page) => (root, page),
         Err(e) => {
             let guess = format!("{}/opds", root.trim_end_matches('/'));
-            match fetch(&guess) {
-                Ok(text) => (guess, text),
-                Err(_) => return Err(e),
-            }
+            let page = read(&guess).map_err(|_| e)?;
+            (guess, page)
         }
     };
-    let mut queue = VecDeque::from([(root.clone(), Some(first))]);
     let mut seen_feeds = HashSet::from([root]);
+    let mut queue = VecDeque::new();
     let mut books: HashMap<String, Entry> = HashMap::new();
-    let mut fetched = 0;
     let mut partial = false;
-    while let Some((url, text)) = queue.pop_front() {
-        fetched += 1;
-        if fetched > MAX_FEEDS {
-            partial = true;
-            break;
-        }
-        // A partial traversal must never be treated as a complete snapshot:
-        // pruning missing books is safe only after every feed succeeded.
-        let (entries, feeds) = text
-            .map_or_else(|| fetch(&url), Ok)
-            .and_then(|t| parse(&url, &t))?;
+    let mut page = first;
+    loop {
+        let (entries, feeds) = page;
         for entry in entries {
             books.entry(entry.id.clone()).or_insert(entry);
         }
         for feed in feeds {
-            if seen_feeds.insert(feed.clone()) {
-                queue.push_back((feed, None));
+            if seen_feeds.len() < MAX_FEEDS {
+                if seen_feeds.insert(feed.clone()) {
+                    queue.push_back(feed);
+                }
+            } else if !seen_feeds.contains(&feed) {
+                partial = true;
             }
         }
+        let Some(url) = queue.pop_front() else { break };
+        page = read(&url)?;
     }
     let entries: Vec<_> = books.values().collect();
     for batch in entries.chunks(200) {
         let mut db = db();
         let tx = db.transaction()?;
+        // An upsert consumes an autoincrement id even for an unchanged row.
         for book in batch {
-            // Update first: an upsert would use up an id per known book.
             let links = serde_json::to_string(&book.files)?;
             let fields = params![
                 book.id,
@@ -272,22 +273,29 @@ pub fn sync() -> Result<Value> {
                 links,
                 book.cover
             ];
-            if tx.execute(
-                "UPDATE books SET title = ?2, author = ?3, description = ?4, series = ?5, links = ?6, cover = ?7
-                 WHERE remote = ?1",
-                fields,
-            )? == 0
-            {
-                tx.execute(
-                    "INSERT INTO books(remote, title, author, description, series, links, cover, added)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch())",
-                    fields,
-                )?;
-            }
-            let id: i64 =
-                tx.query_row("SELECT id FROM books WHERE remote = ?", [&book.id], |r| {
-                    r.get(0)
-                })?;
+            let found: Option<(i64, bool)> = tx
+                .prepare_cached(
+                    "SELECT id, (title,author,description,series,links,cover) = (?2,?3,?4,?5,?6,?7)
+                 FROM books WHERE remote = ?1",
+                )?
+                .query_row(fields, |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let id = match found {
+                Some((_, true)) => continue,
+                Some((id, false)) => {
+                    tx.prepare_cached(
+                        "UPDATE books SET title = ?2, author = ?3, description = ?4, series = ?5, links = ?6, cover = ?7
+                         WHERE remote = ?1",
+                    )?.execute(fields)?;
+                    id
+                }
+                None => {
+                    tx.prepare_cached(
+                        "INSERT INTO books(remote, title, author, description, series, links, cover, added)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch())",
+                    )?.insert(fields)?
+                }
+            };
             db::index(
                 &tx,
                 &format!("b{id}"),

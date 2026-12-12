@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-scripts/build-linux.sh
+scripts/build-linux.sh "$@"
 version=$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' flutter/pubspec.yaml)
 name=breader-$version-linux-x86_64
 stage=$(mktemp -d)
