@@ -2,7 +2,7 @@
 Type=Application
 Name=B-Reader
 Comment=Read feeds, books, PDFs and comics
-Exec=breader %f
+Exec=b-reader %f
 Icon=xyz.brendynmarroquin.breader
 Terminal=false
 Categories=Office;Viewer;

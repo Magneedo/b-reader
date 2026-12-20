@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 scripts/build-linux.sh "$@"
 version=$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' flutter/pubspec.yaml)
-name=breader-$version-linux-x86_64
+name=b-reader-$version-linux-x86_64
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 mkdir -p "$stage/$name"

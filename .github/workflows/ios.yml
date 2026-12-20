@@ -45,9 +45,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/unsigned/Payload"
           cp -R "$app" "$RUNNER_TEMP/unsigned/Payload/"
           cd "$RUNNER_TEMP/unsigned"
-          zip -qry "$GITHUB_WORKSPACE/breader-unsigned.ipa" Payload
+          zip -qry "$GITHUB_WORKSPACE/b-reader-unsigned.ipa" Payload
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: breader-unsigned
-          path: breader-unsigned.ipa
+          name: b-reader-unsigned
+          path: b-reader-unsigned.ipa
           if-no-files-found: error

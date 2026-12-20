@@ -27,6 +27,6 @@ jobs:
       - run: scripts/package-linux.sh --no-pub
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: breader-linux-x86_64
-          path: dist/breader-*-linux-x86_64.tar.gz
+          name: b-reader-linux-x86_64
+          path: dist/b-reader-*-linux-x86_64.tar.gz
           if-no-files-found: error

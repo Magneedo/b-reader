@@ -13,8 +13,8 @@ refresh_mime() {
     fi
 }
 if [ "${1:-}" = --uninstall ]; then
-    rm -f "$prefix/bin/breader" "$prefix/share/applications/$app.desktop" "$prefix/share/icons/hicolor/scalable/apps/$app.svg"
-    rm -rf "$prefix/lib/breader"
+    rm -f "$prefix/bin/b-reader" "$prefix/share/applications/$app.desktop" "$prefix/share/icons/hicolor/scalable/apps/$app.svg"
+    rm -rf "$prefix/lib/b-reader"
     refresh_mime
     exit
 fi
@@ -25,14 +25,14 @@ fi
 mkdir -p "$prefix/lib" "$prefix/bin" "$prefix/share/applications" "$prefix/share/icons/hicolor/scalable/apps"
 # Replace the complete bundle, retaining the running process's mapped inodes.
 # This also removes libraries/assets no longer shipped by the new version.
-stage=$(mktemp -d "$prefix/lib/.breader.XXXXXX")
+stage=$(mktemp -d "$prefix/lib/.b-reader.XXXXXX")
 previous=$stage.previous
-trap 'if [ -d "$previous" ] && [ ! -e "$prefix/lib/breader" ]; then mv "$previous" "$prefix/lib/breader"; fi; rm -rf "$stage" "$previous"' EXIT HUP INT TERM
+trap 'if [ -d "$previous" ] && [ ! -e "$prefix/lib/b-reader" ]; then mv "$previous" "$prefix/lib/b-reader"; fi; rm -rf "$stage" "$previous"' EXIT HUP INT TERM
 cp -R bundle/. "$stage/"
-if [ -e "$prefix/lib/breader" ]; then mv "$prefix/lib/breader" "$previous"; fi
-mv "$stage" "$prefix/lib/breader"
-ln -sfn "$prefix/lib/breader/breader" "$prefix/bin/breader"
-desktop_exec=$(printf '%s' "$prefix/lib/breader/breader" | sed 's/[\\"`$]/\\&/g')
+if [ -e "$prefix/lib/b-reader" ]; then mv "$prefix/lib/b-reader" "$previous"; fi
+mv "$stage" "$prefix/lib/b-reader"
+ln -sfn "$prefix/lib/b-reader/b-reader" "$prefix/bin/b-reader"
+desktop_exec=$(printf '%s' "$prefix/lib/b-reader/b-reader" | sed 's/[\\"`$]/\\&/g')
 while IFS= read -r line; do
     case "$line" in
         Exec=*) printf 'Exec="%s" %%f\n' "$desktop_exec" ;;

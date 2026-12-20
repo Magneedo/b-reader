@@ -16,7 +16,7 @@ To build, install Rust 1.99.1, Flutter 3.44.4, a C/C++ compiler, libclang, CMake
 scripts/package-linux.sh
 ```
 
-The package is written under `dist/`. You can also run `flutter/build/linux/x64/release/bundle/breader` directly.
+The package is written under `dist/`. You can also run `flutter/build/linux/x64/release/bundle/b-reader` directly.
 
 The iOS workflow builds an unsigned device IPA. On macOS with Xcode, run `scripts/build-ios-rust.sh`, then `flutter build ios --release --no-codesign` from `flutter/`. Installation on an iPhone requires signing. Simulator builds and physical-device behavior have not been verified.
 
@@ -28,7 +28,7 @@ Use **Add a feed** in the feed list to subscribe by a feed's or a website's addr
 
 Signing out clears cached feed articles and pending feed changes, while keeping their annotations for export. Large catalogs may report a partial sync; entries already saved remain available.
 
-Use **Library → Add files** to open local books, or pass a file to `breader /path/to/book.epub`. EPUB, DRM-free MOBI/AZW3, FB2, text, Markdown, and HTML use the reflowable reader. MuPDF handles PDF, XPS, and fixed-layout EPUB. CBZ, CBR, CB7, CBT, and image folders use the comic reader. Unusual ebook CSS may lose formatting. DRM, KFX, and DjVu are unsupported.
+Use **Library → Add files** to open local books, or pass a file to `b-reader /path/to/book.epub`. EPUB, DRM-free MOBI/AZW3, FB2, text, Markdown, and HTML use the reflowable reader. MuPDF handles PDF, XPS, and fixed-layout EPUB. CBZ, CBR, CB7, CBT, and image folders use the comic reader. Unusual ebook CSS may lose formatting. DRM, KFX, and DjVu are unsupported.
 
 Press `?` for keyboard shortcuts. Use Space or arrow keys to turn pages, `/` to search, `s` for reading settings, `b` for a bookmark, and `m` for saved annotations. Mouse drags select text; touch swipes turn pages. Select an area to highlight or annotate comics and scanned PDFs. PDF and comic readers support single pages, spreads, vertical scroll, zoom, and right-to-left order.
 
