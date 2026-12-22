@@ -2,53 +2,67 @@
 
 # B-Reader
 
-Read feeds, books, PDFs, and comics in one native Linux and iOS app, with a Flutter interface and a Rust core.
+A small, fast reader for feeds, books, PDFs and comics, on Linux, iPhone and iPad.
 
-Feeds sync with FreshRSS through its Google Reader API. The library browses and downloads an OPDS catalog such as Calibre-Web, and opens local files offline. Reading positions, highlights, notes, and bookmarks stay on each device.
+## What it is
+
+One program of about 9 MB that starts in a blink and draws its own window. It is written in Rust; on iOS a thin Swift shell puts it on the screen.
+
+- **Feeds** come from your [FreshRSS](https://freshrss.org) server. Articles are kept for reading offline, and what you read, star or rename there shows up everywhere else.
+- **Books** come from an OPDS catalog, such as [Calibre-Web](https://github.com/janeczku/calibre-web), or from files on your device.
+- **Highlights, notes, bookmarks and positions** stay on the device. On Linux they can be written out as Markdown.
+
+It reads EPUB, MOBI and AZW3 without DRM, FB2, HTML, Markdown and plain text; PDF and XPS; and CBZ, CBR, CB7, CBT and folders of pictures as comics. It does not read books with DRM, KFX or DjVu, and unusual styling in ebooks may be lost.
 
 ## Install
 
-On Linux, extract the package and run `./install.sh`. It installs under `~/.local`; use `PREFIX=/absolute/path ./install.sh` for another location. Remove it with `./install.sh --uninstall`. Your reading data stays in your application data directory. The installer registers B-Reader for ebooks, comics, PDF and XPS, so those files open in it unless you chose another default (`xdg-mime default`).
+### Linux
 
-To build, install Rust 1.99.1, Flutter 3.44.4, a C/C++ compiler, libclang, CMake, Ninja, pkg-config, and GTK 3 development headers. Then run:
+Download the package from [Releases](https://github.com/Magneedo/b-reader/releases), unpack it and run:
 
 ```sh
-scripts/package-linux.sh
+./install.sh
 ```
 
-The package is written under `dist/`. You can also run `flutter/build/linux/x64/release/bundle/b-reader` directly.
+It installs to `~/.local`; `PREFIX=/usr/local ./install.sh` installs elsewhere, and `./install.sh --uninstall` removes it again. Your library in `~/.local/share/xyz.brendynmarroquin.breader` stays.
 
-The iOS workflow builds an unsigned device IPA. On macOS with Xcode, run `scripts/build-ios-rust.sh`, then `flutter build ios --release --no-codesign` from `flutter/`. Installation on an iPhone requires signing. Simulator builds and physical-device behavior have not been verified.
+B-Reader runs on Wayland and X11. It needs glibc 2.39 or later and uses libcurl, fontconfig and, for CBR, CB7 and CBT, libarchive. Nearly every desktop has them.
+
+### iPhone and iPad
+
+Releases have an unsigned IPA for iOS 15 or later. Sign and install it with a tool such as [SideStore](https://sidestore.io).
+
+### From source
+
+You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.sh` builds the package into `dist/`; `cargo run --release` just runs the program. On a Mac with Xcode, `scripts/build-ios.sh` builds the IPA.
 
 ## Use
 
-In Settings, enter your FreshRSS server, username, and API password. Enable API access in FreshRSS first. Enter your OPDS server address to sync the book catalog; optional credentials are supported.
+**Feeds.** Sign in with your FreshRSS address, user name and API password. FreshRSS has the password under Settings → Profile, and needs "Allow API access" turned on under Authentication. Open the menu of a feed to rename or move it, to unsubscribe, or to have the full text of its articles loaded from their pages.
 
-Use **Add a feed** in the feed list to subscribe by a feed's or a website's address. Tap a feed's title (or press `e`) to rename it, move it to another category, load its full text, mark it read, or unsubscribe; these changes are made in FreshRSS. In an article, Space at the end goes on to the next one.
+**Library.** Enter the address of your OPDS catalog in Settings, or add files yourself. On Linux you can also pass them to the command: `b-reader book.epub`. On iOS, share or open a file with B-Reader; it keeps its own copy.
 
-Signing out clears cached feed articles and pending feed changes, while keeping their annotations for export. Large catalogs may report a partial sync; entries already saved remain available.
+**Reading.** Tap the middle of a page for the controls, and the sides or swipe to turn it. Select text to highlight it, add a note, or look it up. *Look up* sends the selected words to Wiktionary and Wikipedia; nothing else you read leaves your servers and your device.
 
-Use **Library → Add files** to open local books, or pass a file to `b-reader /path/to/book.epub`. EPUB, DRM-free MOBI/AZW3, FB2, text, Markdown, and HTML use the reflowable reader. MuPDF handles PDF, XPS, and fixed-layout EPUB. CBZ, CBR, CB7, CBT, and image folders use the comic reader. Unusual ebook CSS may lose formatting. DRM, KFX, and DjVu are unsupported.
+**Keyboard.** Press `?` anywhere for the shortcuts of that page.
 
-Press `?` for keyboard shortcuts. Use Space or arrow keys to turn pages, `/` to search, `s` for reading settings, `b` for a bookmark, and `m` for saved annotations. Mouse drags select text; touch swipes turn pages. Select an area to highlight or annotate comics and scanned PDFs. PDF and comic readers support single pages, spreads, vertical scroll, zoom, and right-to-left order.
+**Export.** In Settings on Linux, choose a folder to get one Markdown note for each book with highlights. B-Reader rewrites and removes only the notes it made, so keep your own beside them.
 
-Tap a highlight to change its color or note. **Look up** on selected text shows its Wiktionary definitions and Wikipedia summary; the selected text is sent to Wikimedia. A footnote opens in a sheet; after following a link or jumping from the contents, a search hit or the slider, **Back** (or Backspace) returns to where you were.
-
-On iOS, books, PDFs and comics can also be opened in B-Reader from Files, Safari, Mail and other apps; B-Reader keeps its own copy.
-
-On Linux, choose an export folder in Settings to write one Markdown note per annotated document. Exports include the title and a unique database identity; only this installation's marked export files are updated or removed. Choose a dedicated folder within your Vault if you edit your own notes separately. Feed text and downloaded books are available offline; article pictures use a disposable 512 MiB cache. Book annotations and positions do not sync across devices yet.
-
-Ebook archives support up to 20,000 entries, 64 MiB per entry and 256 MiB expanded in total. Comic pictures support up to 64 MiB each; RAR, 7z and tar comics have a 1 GiB extraction limit. These bounds keep unusual files from exhausting memory or storage. Extracted comic caches are retained so another open reader can keep using them; you can clear the application's cache while it is closed.
+## Layout
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Rust storage, sync, parsers, and reader engines |
-| `flutter/` | Native interface and asynchronous C FFI bridge |
-| `scripts/` | Linux packaging and iOS Rust build |
-| `packaging/` | Linux installer and desktop entry |
+| `src/` | Everything the app does; `main.rs` is the Linux window |
+| `src/ui/`, `src/app/` | The interface toolkit, and the pages and readers made with it |
+| `ios/` | The Swift shell |
+| `linux/` | Installer, desktop entry, and a smaller stand-in for one dependency |
+| `assets/` | Icons, and MuPDF's character maps in a packed form |
+| `scripts/` | Packaging for both systems |
 
-Related: [brenTV](https://github.com/Magneedo/brenTV).
+## Related
+
+[brenTV](https://github.com/Magneedo/brenTV) plays live TV. [brenOS](https://github.com/Magneedo/brenOS) installs the desktop B-Reader is made for.
 
 ## License
 
-GNU Affero General Public License, version 3 or later; see [LICENSE](LICENSE). Copyright (c) 2026 Brendyn Marroquin. The page engine uses [MuPDF](https://mupdf.com/); Rust and Flutter dependencies retain their respective licenses. The RAR reader uses UnRAR, whose license forbids using its source to recreate RAR compression.
+GNU Affero General Public License, version 3 or later; see [LICENSE](LICENSE). Copyright (c) 2026 Brendyn Marroquin. PDFs are drawn by [MuPDF](https://mupdf.com). Settings → Licenses lists everything built in.

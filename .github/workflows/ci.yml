@@ -20,18 +20,13 @@ jobs:
           toolchain: '1.99.1'
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          flutter-version: '3.44.4'
-          cache: true
-      - run: sudo apt-get update && sudo apt-get install -y clang libclang-dev cmake ninja-build pkg-config libgtk-3-dev
+      - run: sudo apt-get update && sudo apt-get install -y libclang-dev libcurl4 libarchive13t64 fontconfig fonts-noto-core
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cd flutter && flutter pub get --enforce-lockfile && flutter analyze --no-pub
-      - run: scripts/package-linux.sh --no-pub
+      - run: scripts/package-linux.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: b-reader-linux-x86_64
-          path: dist/b-reader-*-linux-x86_64.tar.gz
+          path: dist/*.tar.xz
           if-no-files-found: error

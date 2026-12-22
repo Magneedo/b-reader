@@ -1,15 +1,17 @@
 #!/bin/sh
+# Builds dist/b-reader-VERSION-linux-MACHINE.tar.xz. Needs Rust, a C compiler,
+# make, libclang and Python.
 set -eu
 cd "$(dirname "$0")/.."
-scripts/build-linux.sh "$@"
-version=$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' flutter/pubspec.yaml)
-name=b-reader-$version-linux-x86_64
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT HUP INT TERM
-mkdir -p "$stage/$name"
-cp -R flutter/build/linux/x64/release/bundle "$stage/$name/"
-cp LICENSE "$stage/$name/"
-cp packaging/linux/install.sh packaging/linux/xyz.brendynmarroquin.breader.desktop assets/icon.svg "$stage/$name/"
-mkdir -p dist
-tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
-echo "dist/$name.tar.gz"
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+machine=$(uname -m)
+name=b-reader-$version-linux-$machine
+cargo build --locked --release
+
+folder=build/linux/$name
+rm -rf build/linux
+mkdir -p "$folder" dist
+cp target/release/b-reader LICENSE assets/icon.svg linux/install.sh linux/*.desktop "$folder/"
+scripts/licenses.py "$machine-unknown-linux-gnu" > "$folder/licenses.txt"
+tar -C build/linux --owner=0 --group=0 -c "$name" | xz -9e > "dist/$name.tar.xz"
+ls -l "dist/$name.tar.xz"

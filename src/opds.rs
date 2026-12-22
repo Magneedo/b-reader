@@ -2,16 +2,18 @@
 //! into the books table so the library lists and searches offline.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
-use serde_json::{Value, json};
 
+use crate::address;
+use crate::book::words;
 use crate::db::{self, db};
-use crate::net;
+use crate::dom::{self, Dom};
+use crate::net::{self, Request};
 
 /// Catalog feeds fetched per sync at most.
 const MAX_FEEDS: usize = 400;
@@ -40,46 +42,49 @@ const FORMATS: &[(&str, &str)] = &[
 /// Bytes received and expected for each running download.
 static PROGRESS: Mutex<Option<HashMap<i64, (u64, u64)>>> = Mutex::new(None);
 
-fn request(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
-    let mut request = net::agent().get(url);
-    let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
-    let configured = db::setting("opds_url").unwrap_or_default();
-    let configured = if configured.contains("://") {
-        configured
-    } else {
-        format!("https://{configured}")
-    };
-    if origin(url).is_some()
-        && origin(url) == origin(configured.trim())
-        && let (Some(user), Some(password)) = (
-            db::setting("opds_user").filter(|u| !u.is_empty()),
-            db::setting("opds_password"),
-        )
-    {
-        use base64::Engine;
-        let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
-        request = request.header("Authorization", format!("Basic {token}"));
+fn complete(typed: &str) -> String {
+    match typed.contains("://") {
+        true => typed.trim().to_string(),
+        false => format!("https://{}", typed.trim()),
     }
-    request.call().map_err(net::clean)
 }
 
-/// Catalog pictures use the same origin-scoped credentials as downloads.
-pub fn image(url: &str) -> Result<Vec<u8>> {
-    request(url)?
-        .body_mut()
-        .with_config()
-        .limit(64 << 20)
-        .read_to_vec()
-        .map_err(net::clean)
+/// The sign-in for `url`, only when it is on the catalog's own server.
+fn authorization(url: &str) -> Option<String> {
+    let own = address::origin(&complete(&db::setting("opds_url")?))?;
+    let user = db::setting("opds_user").filter(|u| !u.is_empty())?;
+    let password = db::setting("opds_password")?;
+    let token = base64(format!("{user}:{password}").as_bytes());
+    (address::origin(url)? == own).then(|| format!("Basic {token}"))
 }
 
-fn fetch(url: &str) -> Result<String> {
-    request(url)?
-        .body_mut()
-        .with_config()
-        .limit(64 << 20)
-        .read_to_string()
-        .map_err(net::clean)
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for part in bytes.chunks(3) {
+        let bits = (0..3).fold(0, |n, i| n << 8 | *part.get(i).unwrap_or(&0) as usize);
+        for i in 0..4 {
+            out.push(match i <= part.len() {
+                true => LETTERS[bits >> (18 - 6 * i) & 63] as char,
+                false => '=',
+            });
+        }
+    }
+    out
+}
+
+/// Catalog pages and pictures use the same origin-scoped sign-in as downloads.
+pub fn get(url: &str) -> Result<Vec<u8>> {
+    let sign_in = authorization(url);
+    let headers: Vec<_> = sign_in.iter().map(|a| ("Authorization", &**a)).collect();
+    let request = Request {
+        url,
+        headers: &headers,
+        limit: 64 << 20,
+        follow: true,
+        ..Default::default()
+    };
+    Ok(net::fetch(&request)?.1)
 }
 
 struct Entry {
@@ -93,41 +98,22 @@ struct Entry {
     files: Vec<(String, String)>,
 }
 
-fn named<'a, 'i>(node: roxmltree::Node<'a, 'i>, name: &str) -> Vec<roxmltree::Node<'a, 'i>> {
-    node.children()
-        .filter(|n| n.tag_name().name() == name)
-        .collect()
-}
-
 /// One catalog feed: its books and the feeds it leads to.
 fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
-    let doc = roxmltree::Document::parse_with_options(
-        text,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )?;
-    let root = doc.root_element();
-    if root.tag_name().name() != "feed" {
-        bail!("not an OPDS catalog");
-    }
-    let all_text = |node: roxmltree::Node| {
-        node.descendants()
-            .filter(|n| n.is_text())
-            .filter_map(|n| n.text())
-            .collect::<Vec<_>>()
-            .join(" ")
+    let doc = &dom::parse_xml(text);
+    let root = doc.child(0, "feed").context("not an OPDS catalog")?;
+    let named = |top: u32, name: &'static str| {
+        let children = doc.children(top);
+        children.filter(move |&n| doc.name(n) == name)
     };
-    let squeeze = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let is_feed = |kind: &str| kind.contains("atom+xml") && !kind.contains("type=entry");
     let (mut entries, mut feeds) = (vec![], vec![]);
     for link in named(root, "link") {
-        if link.attribute("rel") == Some("next") {
-            let next = link
-                .attribute("href")
+        if doc.attr(link, "rel") == Some("next") {
+            let next = doc
+                .attr(link, "href")
                 .filter(|h| !h.trim().is_empty())
-                .and_then(|h| net::join(base, h))
+                .and_then(|h| address::join(base, h))
                 .context("invalid next catalog page")?;
             feeds.push(next);
         }
@@ -135,19 +121,16 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
     for entry in named(root, "entry") {
         let (mut files, mut cover, mut thumbnail) = (vec![], String::new(), String::new());
         for link in named(entry, "link") {
-            let Some(href) = link.attribute("href").and_then(|h| net::join(base, h)) else {
+            let Some(href) = doc.attr(link, "href").and_then(|h| address::join(base, h)) else {
                 continue;
             };
-            let (rel, kind) = (
-                link.attribute("rel").unwrap_or(""),
-                link.attribute("type").unwrap_or(""),
-            );
+            let attr = |name| doc.attr(link, name).unwrap_or("");
+            let (rel, kind) = (attr("rel"), attr("type"));
             if rel.starts_with("http://opds-spec.org/acquisition") {
                 // Calibre-Web also offers Kobo's EPUB variant under the same type.
-                let kind = if link.attribute("title") == Some("KEPUB") {
-                    "application/kepub+zip"
-                } else {
-                    kind
+                let kind = match attr("title") {
+                    "KEPUB" => "application/kepub+zip",
+                    _ => kind,
                 };
                 files.push((kind.to_string(), href));
             } else if rel == "http://opds-spec.org/image" {
@@ -163,11 +146,8 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
         if files.is_empty() {
             continue;
         }
-        let body = named(entry, "content")
-            .first()
-            .or(named(entry, "summary").first())
-            .map(|n| all_text(*n))
-            .unwrap_or_default();
+        let first = |name| named(entry, name).next().map(|n| spaced(doc, n));
+        let body = first("content").or(first("summary")).unwrap_or_default();
         // Calibre-Web writes the series as a "SERIES: name [n]" line of the description.
         let (mut series, mut description) = (String::new(), vec![]);
         for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -177,27 +157,16 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
                 None => description.push(line),
             }
         }
-        let id = named(entry, "id")
-            .first()
-            .and_then(|n| n.text())
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let id = first("id").unwrap_or_default().trim().to_string();
+        let authors = named(entry, "author").map(|a| words(&spaced(doc, a)));
         entries.push(Entry {
             id: if id.is_empty() {
                 files[0].1.clone()
             } else {
                 id
             },
-            title: squeeze(
-                named(entry, "title")
-                    .first()
-                    .map(|n| all_text(*n))
-                    .unwrap_or_default(),
-            ),
-            author: named(entry, "author")
-                .iter()
-                .map(|a| squeeze(all_text(*a)))
+            title: words(&first("title").unwrap_or_default()),
+            author: authors
                 .filter(|a| !a.is_empty())
                 .collect::<Vec<_>>()
                 .join(", "),
@@ -210,23 +179,26 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
     Ok((entries, feeds))
 }
 
+/// A node's text, with a space where elements meet.
+fn spaced(doc: &Dom, top: u32) -> String {
+    let texts = doc.descendants(top).map(|n| &*doc.node(n).text);
+    let texts: Vec<&str> = texts.filter(|t| !t.is_empty()).collect();
+    texts.join(" ")
+}
+
 /// One catalog sync at a time: each prunes the books its own walk missed.
 static SYNC: Mutex<()> = Mutex::new(());
 
 /// Walks the catalog from its root and mirrors every book into the table.
-pub fn sync() -> Result<Value> {
+/// Returns the number of books.
+pub fn sync() -> Result<usize> {
     let _sync = SYNC.lock().unwrap_or_else(|e| e.into_inner());
     let root = db::setting("opds_url")
         .filter(|u| !u.trim().is_empty())
         .context("no book server set")?;
-    let root = root.trim().to_string();
-    let root = if root.contains("://") {
-        root
-    } else {
-        format!("https://{root}")
-    };
+    let root = complete(&root);
     // People type the site's address; the catalog is usually at /opds.
-    let read = |url: &str| parse(url, &fetch(url)?);
+    let read = |url: &str| parse(url, &crate::book::decode(&get(url)?));
     let (root, first) = match read(&root) {
         Ok(page) => (root, page),
         Err(e) => {
@@ -292,7 +264,7 @@ pub fn sync() -> Result<Value> {
                 None => {
                     tx.prepare_cached(
                         "INSERT INTO books(remote, title, author, description, series, links, cover, added)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, unixepoch())",
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CAST(strftime('%s', 'now') AS INTEGER))",
                     )?.insert(fields)?
                 }
             };
@@ -340,7 +312,7 @@ pub fn sync() -> Result<Value> {
             let _ = std::fs::remove_file(crate::library::cover_path(id)?);
         }
     }
-    Ok(json!({ "books": books.len(), "partial": partial }))
+    Ok(books.len())
 }
 
 /// The extension we would save a media type as, and how much we prefer it.
@@ -353,7 +325,7 @@ fn format(kind: &str) -> Option<(usize, &'static str)> {
 }
 
 /// Downloads the best available file of a catalog book; returns when it is saved.
-pub fn download(id: i64) -> Result<Value> {
+pub fn download(id: i64) -> Result<()> {
     let (links, remote): (String, Option<String>) =
         db().query_row("SELECT links, remote FROM books WHERE id = ?", [id], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -377,32 +349,39 @@ pub fn download(id: i64) -> Result<Value> {
         ATTEMPT.fetch_add(1, Ordering::Relaxed)
     ));
     let result = (|| -> Result<()> {
-        let response = request(url)?;
-        let total = response.body().content_length().unwrap_or(0);
-        let mut reader = response.into_body().into_reader();
         let mut file = std::fs::File::create_new(&part)?;
-        let mut buffer = vec![0u8; 64 << 10];
-        let mut got = 0u64;
-        loop {
-            let n = reader.read(&mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buffer[..n])?;
-            got += n as u64;
-            PROGRESS
-                .lock()
-                .unwrap()
-                .get_or_insert_default()
-                .insert(id, (got, total));
+        let sign_in = authorization(url);
+        let headers: Vec<_> = sign_in.iter().map(|a| ("Authorization", &**a)).collect();
+        let got = AtomicU64::new(0);
+        let request = Request {
+            url,
+            headers: &headers,
+            limit: 4 << 30,
+            follow: true,
+            progress: Some(&|now, total| {
+                got.store(now, Ordering::Relaxed);
+                let mut all = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+                all.get_or_insert_default().insert(id, (now, total));
+                drop(all);
+                crate::jobs::wake();
+            }),
+            ..Default::default()
+        };
+        let answer = net::send(&request, &mut |part| Ok(file.write_all(part)?))?;
+        if !(200..300).contains(&answer.status) {
+            return Err(net::Refused(answer.status).into());
         }
-        if got == 0 || (total > 0 && got != total) {
+        if got.into_inner() == 0 {
             bail!("the download was cut short");
         }
         file.sync_all()?;
         Ok(())
     })();
-    PROGRESS.lock().unwrap().get_or_insert_default().remove(&id);
+    PROGRESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_default()
+        .remove(&id);
     // Publish under the database lock, and only if the row is still the
     // catalog entry this download started for (a sync may have pruned it).
     let published = result.and_then(|()| {
@@ -429,7 +408,7 @@ pub fn download(id: i64) -> Result<Value> {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    Ok(json!({}))
+    Ok(())
 }
 
 /// Removes download files a crashed attempt left behind (older than a day).
@@ -450,11 +429,10 @@ fn sweep_parts(dir: &std::path::Path) {
     }
 }
 
-pub fn progress(id: i64) -> Value {
-    match PROGRESS.lock().unwrap().get_or_insert_default().get(&id) {
-        Some((got, total)) => json!({ "got": got, "total": total }),
-        None => Value::Null,
-    }
+/// Bytes received and expected of a running download.
+pub fn progress(id: i64) -> Option<(u64, u64)> {
+    let all = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    all.as_ref()?.get(&id).copied()
 }
 
 #[cfg(test)]

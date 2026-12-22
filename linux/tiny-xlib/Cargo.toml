@@ -1,0 +1,8 @@
+[package]
+name = "tiny-xlib"
+version = "0.2.99"
+edition = "2024"
+publish = false
+
+[features]
+dlopen = []

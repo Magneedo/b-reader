@@ -1,0 +1,341 @@
+//! The Settings page.
+
+use std::path::Path;
+
+use super::feeds::{dialog_id, host};
+use super::*;
+use crate::{library as core, opds};
+
+#[derive(Default)]
+pub struct Page {
+    loaded: bool,
+    /// User and server of the FreshRSS account.
+    account: Option<(String, String)>,
+    url: Field,
+    user: Field,
+    password: Field,
+    export: String,
+    syncing: bool,
+    /// The licenses of everything built in, while they are shown.
+    licenses: Option<Vec<String>>,
+}
+
+impl Page {
+    /// The account can change on the Feeds page, so it is read again every
+    /// time. Book server fields stay as typed.
+    pub fn load_account(&mut self) {
+        let get = |key| db::setting(key).unwrap_or_default();
+        self.account = db::setting("feeds_auth").map(|_| (get("feeds_user"), get("feeds_url")));
+        if !std::mem::replace(&mut self.loaded, true) {
+            self.url.set(&get("opds_url"));
+            self.user.set(&get("opds_user"));
+            self.password.set(&get("opds_password"));
+            self.export = get("export_dir");
+        }
+    }
+}
+
+const BODY: Style = Style::new(14.0);
+
+/// A label with its controls beside it, or below when there is no room.
+/// Returns where the controls go.
+fn setting(ui: &mut Ui, c: &mut Column, label: &str, more: &str, width: f32) -> Rect {
+    let beside = c.r.w >= 440.0;
+    let mut r = c.rest();
+    if beside {
+        r.w -= width + 12.0;
+    }
+    let from = c.y;
+    let mut h = ui.paragraph(r, label, BODY, TEXT, 3);
+    if !more.is_empty() {
+        r.y += h;
+        h += ui.paragraph(r, more, Style::new(12.0), DIM, 2);
+    }
+    if beside {
+        let height = h.max(40.0);
+        c.y += height;
+        return rect(
+            c.r.right() - width,
+            from + (height - 40.0) / 2.0,
+            width,
+            40.0,
+        );
+    }
+    c.y += h + 8.0;
+    let mut place = c.take(40.0);
+    place.w = width.min(place.w);
+    place
+}
+
+impl App {
+    pub(super) fn settings_page(&mut self, ui: &mut Ui, r: Rect) {
+        ui.scroll_free(ui.id("settings"), r, |ui, r| {
+            let mut c = Column::new(middle(r, 640.0).inset(16.0, 0.0));
+            c.y += 16.0;
+            self.section(ui, &mut c, "Feeds", Self::feeds_section);
+            self.section(ui, &mut c, "Book server", Self::server_section);
+            self.section(ui, &mut c, "Appearance", Self::appearance_section);
+            if !ui.phone {
+                self.section(ui, &mut c, "Highlights", Self::export_section);
+            }
+            self.section(ui, &mut c, "About", Self::about_section);
+            c.height()
+        });
+        self.licenses(ui);
+    }
+
+    fn section(
+        &mut self,
+        ui: &mut Ui,
+        c: &mut Column,
+        title: &str,
+        body: fn(&mut App, &mut Ui, &mut Column),
+    ) {
+        let from = c.y;
+        let mut inner = Column {
+            r: c.r.inset(18.0, 0.0),
+            y: c.y + 18.0,
+        };
+        let style = Style::new(16.0).bold();
+        inner.y += ui.paragraph(inner.rest(), title, style, TEXT, 1) + 12.0;
+        ui.scoped(title, |ui| body(self, ui, &mut inner));
+        c.y = inner.y + 18.0;
+        ui.border(rect(c.r.x, from, c.r.w, c.y - from), 12.0, LINE, BORDER);
+        c.y += 16.0;
+    }
+
+    fn feeds_section(&mut self, ui: &mut Ui, c: &mut Column) {
+        let Some((user, url)) = &self.settings.account else {
+            c.y += self.sign_in_form(ui, c.rest());
+            return;
+        };
+        let text = format!("Signed in as {user} at {}.", host(url));
+        c.y += ui.paragraph(c.rest(), &text, BODY, TEXT, 3) + 12.0;
+        let mut wrap = Wrap::new(c.rest(), 40.0);
+        if wrap.buttons(ui, &["Sign out"], Kind_::Outlined).is_some() {
+            let text = "Sign out of FreshRSS? Cached articles are removed. Highlights and notes are kept for export. Nothing changes on the server.";
+            ui.ask(dialog_id("sign out"), text, "Sign out");
+        }
+        if ui.chosen(dialog_id("sign out")).is_some() {
+            action(crate::feeds::logout, |app, result| {
+                if let Err(e) = result {
+                    app.say(e);
+                }
+                app.settings.load_account();
+                app.feeds.start();
+            });
+        }
+        c.y = wrap.bottom();
+    }
+
+    fn server_section(&mut self, ui: &mut Ui, c: &mut Column) {
+        let text = "The address of an OPDS catalog, such as Calibre-Web.";
+        c.y += ui.paragraph(c.rest(), text, BODY, DIM, 3) + 18.0;
+        let page = &mut self.settings;
+        let look = FieldLook::default();
+        let address = FieldLook {
+            label: "Server address",
+            address: true,
+            ..look
+        };
+        let mut typed = ui.field(ui.id("url"), c.take(52.0), &mut page.url, address);
+        c.y += 14.0;
+        let mut row = c.take(52.0);
+        let left = row.cut_left((row.w - 12.0) / 2.0);
+        row.cut_left(12.0);
+        let user = FieldLook {
+            label: "User name (if needed)",
+            address: true,
+            ..look
+        };
+        typed = ui
+            .field(ui.id("user"), left, &mut page.user, user)
+            .or(typed);
+        let password = FieldLook {
+            label: "Password",
+            secret: true,
+            ..look
+        };
+        typed = ui
+            .field(ui.id("password"), row, &mut page.password, password)
+            .or(typed);
+        c.y += 14.0;
+        let label = if page.syncing {
+            "Syncing…"
+        } else {
+            "Save and sync"
+        };
+        let width = ui.button_width(None, label);
+        let mut place = c.take(40.0);
+        place.w = width;
+        let clicked = ui.button_if(place, Kind_::Filled, None, label, !page.syncing);
+        if (clicked || typed == Some(Typed::Submitted)) && !page.syncing {
+            page.syncing = true;
+            let values = [
+                ("opds_url", page.url.text.trim().to_string()),
+                ("opds_user", page.user.text.trim().to_string()),
+                ("opds_password", page.password.text.clone()),
+            ];
+            let work = move || {
+                for (key, value) in &values {
+                    db::set_setting(key, value)?;
+                }
+                opds::sync()
+            };
+            action(work, |app, result| {
+                app.settings.syncing = false;
+                match result {
+                    Ok(_) => app.say(super::library::synced(result)),
+                    Err(e) => app.say(format!("Could not read the catalog: {e}")),
+                }
+                app.library.load();
+            });
+            ui.again();
+        }
+    }
+
+    fn appearance_section(&mut self, ui: &mut Ui, c: &mut Column) {
+        let keys = if ui.phone {
+            ""
+        } else {
+            "Ctrl+=  Ctrl+-  Ctrl+0"
+        };
+        let place = setting(ui, c, "UI scale", keys, 96.0);
+        let id = ui.id("zoom");
+        if ui.button(place, Kind_::Outlined, None, &format!("{}%", self.zoom)) {
+            let items = ZOOMS.iter().enumerate().map(|(value, z)| MenuItem {
+                icon: '\0',
+                label: format!("{z}%"),
+                value,
+            });
+            let on = ZOOMS.iter().position(|z| *z == self.zoom);
+            ui.menu(id, place, items.collect(), on);
+        }
+        if let Some(i) = ui.chosen(id) {
+            self.set_zoom(ui, ZOOMS[i]);
+        }
+        c.y += 12.0;
+        let place = setting(ui, c, "Corners", "", 196.0);
+        let options = [('\0', "Rounded"), ('\0', "Square")];
+        if let Some(i) = ui.segments(place, &options, ui.square as usize) {
+            ui.square = i == 1;
+            save("square", if ui.square { "1" } else { "0" });
+            ui.again();
+        }
+        c.y += 12.0;
+        let label = "Reading: theme, font, spacing and layout";
+        let (books, pages) = ("Books", "PDF and comics");
+        let first = ui.button_width(None, books);
+        let width = first + 8.0 + ui.button_width(None, pages);
+        let mut place = setting(ui, c, label, "", width);
+        if ui.button(place.cut_left(first), Kind_::Outlined, None, books) {
+            self.reading_settings(true);
+        }
+        place.cut_left(8.0);
+        if ui.button(place, Kind_::Outlined, None, pages) {
+            self.reading_settings(false);
+        }
+    }
+
+    fn export_section(&mut self, ui: &mut Ui, c: &mut Column) {
+        let dir = self.settings.export.clone();
+        let text = match dir.is_empty() {
+            true => "Choose a folder to keep one Markdown note per book with its highlights, notes and bookmarks. The notes are rewritten whenever a highlight changes.".to_string(),
+            false => format!("Highlights are written to {dir}."),
+        };
+        c.y += ui.paragraph(c.rest(), &text, BODY, DIM, 9) + 12.0;
+        let mut wrap = Wrap::new(c.rest(), 40.0);
+        let label = if dir.is_empty() {
+            "Choose folder"
+        } else {
+            "Change folder"
+        };
+        if wrap.buttons(ui, &[label], Kind_::Outlined).is_some() {
+            self.pick_export();
+            ui.again();
+        }
+        if !dir.is_empty() {
+            match wrap.buttons(ui, &["Export now", "Stop exporting"], Kind_::Outlined) {
+                Some(0) => self.export(&dir),
+                Some(_) => {
+                    self.settings.export.clear();
+                    save("export_dir", "");
+                    ui.again();
+                }
+                None => {}
+            }
+        }
+        c.y = wrap.bottom();
+    }
+
+    pub(super) fn set_export(&mut self, dir: &Path) {
+        self.settings.export = dir.to_string_lossy().into_owned();
+        save("export_dir", &*self.settings.export);
+        self.export(&self.settings.export.clone());
+    }
+
+    fn export(&mut self, dir: &str) {
+        let to = dir.to_string();
+        action(
+            move || (core::export(Path::new(&to)), to),
+            |app, (result, dir)| match result {
+                Ok(count) => app.say(format!("{count} notes written to {dir}")),
+                Err(e) => app.say(format!("Export failed: {e}")),
+            },
+        );
+    }
+
+    fn about_section(&mut self, ui: &mut Ui, c: &mut Column) {
+        let text = format!(
+            "{NAME} {}. Feeds, books, PDFs and comics.",
+            env!("CARGO_PKG_VERSION")
+        );
+        c.y += ui.paragraph(c.rest(), &text, BODY, TEXT, 3) + 4.0;
+        if !ui.phone {
+            let text = "Press ? on any page for its keyboard shortcuts.";
+            c.y += ui.paragraph(c.rest(), text, BODY, DIM, 3);
+        }
+        c.y += 12.0;
+        let mut wrap = Wrap::new(c.rest(), 40.0);
+        if wrap.buttons(ui, &["Licenses"], Kind_::Outlined).is_some() {
+            self.settings.licenses = Some(licenses());
+            ui.again();
+        }
+        c.y = wrap.bottom();
+    }
+
+    fn licenses(&mut self, ui: &mut Ui) {
+        let Some(texts) = self.settings.licenses.take() else {
+            return;
+        };
+        let mut close = false;
+        close |= ui.tall_sheet(dialog_id("licenses"), 760.0, 900.0, |ui, r| {
+            let mut r = r.inset(20.0, 16.0);
+            let mut head = r.cut_top(44.0);
+            close = ui.icon_button(head.cut_right(40.0), icons::CLOSE, "Close");
+            ui.label(head, "Licenses", Style::new(22.0), TEXT);
+            ui.scroll_free(ui.id("texts"), r, |ui, r| {
+                let mut c = Column::new(r);
+                for text in &texts {
+                    c.y += ui.paragraph(c.rest(), text, Style::new(12.0), DIM, usize::MAX) + 12.0;
+                }
+                c.height()
+            });
+        });
+        if close {
+            ui.again();
+        } else {
+            self.settings.licenses = Some(texts);
+        }
+    }
+}
+
+/// The text shipped next to the program.
+fn licenses() -> Vec<String> {
+    let program = std::env::current_exe().and_then(|p| p.canonicalize());
+    let file = program.map(|p| p.with_file_name("licenses.txt"));
+    let text = file.and_then(std::fs::read_to_string);
+    let text =
+        text.unwrap_or_else(|_| "B-Reader is free software under the AGPL 3.0 or later.".into());
+    text.split("\n\n").map(str::to_string).collect()
+}

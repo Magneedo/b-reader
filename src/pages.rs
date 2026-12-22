@@ -1,24 +1,81 @@
-//! The page engine: PDF, XPS, fixed-layout EPUB and anything else MuPDF
-//! opens. MuPDF documents belong to the thread that opened them, so one
-//! thread owns them all and other threads send it work. Nothing outside
-//! this file names MuPDF, so the engine can be swapped (it is AGPL).
+//! The page engine: PDF, XPS and anything else MuPDF opens. MuPDF documents
+//! belong to the thread that opened them, so one thread owns them all and
+//! other threads send it work. Nothing outside this file names MuPDF, so the
+//! engine can be swapped (it is AGPL).
 
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
+use std::thread::ScopedJoinHandle;
 
 use anyhow::{Context, Result, bail};
-use mupdf::{Colorspace, Document, Matrix, MetadataName, Outline, TextPageFlags};
-use serde_json::{Value, json};
+use mupdf::{
+    CjkFontOrdering, Colorspace, Device, Document, Font, FontLoader, Matrix, MetadataName, Outline,
+    Page, Pixmap, TextPageFlags,
+};
 
-use crate::Reply;
+use crate::book::Toc;
+use crate::ui::{Picture, find_font};
 
 type Docs = Vec<Option<Document>>;
 type Job = Box<dyn FnOnce(&mut Docs) + Send>;
 
-fn engine<T: Send + 'static>(
-    work: impl FnOnce(&mut Docs) -> Result<T> + Send + 'static,
-) -> Result<T> {
+/// Left, top, right, bottom in points.
+pub type Rect = [f32; 4];
+
+/// An open document; dropping it closes the file.
+pub struct Doc {
+    handle: usize,
+    pub pages: usize,
+    /// Size of the first page, a good guess for the others until `sizes`.
+    pub first: [f32; 2],
+}
+
+impl Drop for Doc {
+    fn drop(&mut self) {
+        let handle = self.handle;
+        send(move |docs| docs[handle] = None);
+    }
+}
+
+pub struct Line {
+    pub rect: Rect,
+    pub text: String,
+    /// Each character's left edge, then the last one's right edge.
+    pub edges: Vec<f32>,
+}
+
+pub struct Link {
+    pub rect: Rect,
+    pub page: Option<usize>,
+    pub url: String,
+}
+
+/// Finds the Chinese, Japanese and Korean fonts that PDFs name without
+/// bringing them along.
+struct SystemFonts;
+
+impl FontLoader for SystemFonts {
+    fn load_cjk_font(&self, _: &str, order: CjkFontOrdering, serif: bool) -> Option<Font> {
+        let typical = match order {
+            CjkFontOrdering::AdobeCns => '這',
+            CjkFontOrdering::AdobeGb => '这',
+            CjkFontOrdering::AdobeJapan => 'の',
+            CjkFontOrdering::AdobeKorea => '한',
+        };
+        let family = if serif { "serif" } else { "sans-serif" };
+        let font = |typical| {
+            let (file, index) = find_font(family, false, false, Some(typical))?;
+            Font::new_with_index(&file, index as i32).ok()
+        };
+        // MuPDF can't read the Chinese font of newer iPhones. The Japanese
+        // one has most of its characters.
+        font(typical).or_else(|| font('の'))
+    }
+}
+
+/// Runs `job` on the page thread, after those sent before it.
+fn send(job: impl FnOnce(&mut Docs) + Send + 'static) {
     static QUEUE: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
@@ -29,43 +86,41 @@ fn engine<T: Send + 'static>(
             .stack_size(64 << 20)
             .spawn(move || {
                 let mut docs = Docs::new();
+                mupdf::set_font_loader(SystemFonts);
                 for job in rx {
-                    job(&mut docs);
+                    let job = std::panic::AssertUnwindSafe(|| job(&mut docs));
+                    let _ = std::panic::catch_unwind(job);
                 }
             })
             .expect("page engine thread");
         Mutex::new(tx)
     });
-    let (tx, rx) = channel();
-    let job: Job = Box::new(move |docs| {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(docs)))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("page operation failed")));
-        let _ = tx.send(result);
-    });
-    queue
-        .lock()
-        .unwrap()
-        .send(job)
-        .ok()
-        .context("page engine stopped")?;
-    rx.recv().context("page engine stopped")?
+    let queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = queue.send(Box::new(job));
 }
 
-fn doc(docs: &Docs, h: i64) -> Result<&Document> {
-    docs.get(h as usize)
-        .and_then(Option::as_ref)
-        .context("document is closed")
+/// Runs `work` on the page thread and waits for its answer.
+fn engine<T: Send + 'static>(
+    work: impl FnOnce(&mut Docs) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (tx, rx) = channel();
+    send(move |docs| {
+        let _ = tx.send(work(docs));
+    });
+    rx.recv().context("page operation failed")?
 }
 
 fn load(path: &Path) -> Result<Document> {
-    let mut doc = Document::open(path.to_str().context("bad path")?)?;
+    let doc = Document::open(path.to_str().context("bad path")?)?;
     if doc.needs_password()? {
         bail!("this document needs a password");
     }
-    if doc.is_reflowable()? {
-        doc.layout(480.0, 680.0, 13.0)?;
-    }
     Ok(doc)
+}
+
+fn size(doc: &Document, page: usize) -> Result<[f32; 2]> {
+    let b = doc.load_page(page as i32)?.bounds()?;
+    Ok([b.x1 - b.x0, b.y1 - b.y0])
 }
 
 /// Outlines deeper than this are left out: the wrapper converts them
@@ -104,47 +159,47 @@ fn outline_too_big(path: &Path) -> bool {
     walk().unwrap_or(true)
 }
 
-fn flatten(outline: &[Outline], depth: usize, out: &mut Vec<Value>) {
+fn flatten(outline: &[Outline], depth: usize, out: &mut Vec<Toc>) {
     for item in outline {
         if let Some(dest) = &item.dest {
-            out.push(json!({ "t": item.title, "p": dest.loc.page_number, "d": depth }));
+            out.push(Toc {
+                title: item.title.clone(),
+                chapter: dest.loc.page_number as usize,
+                block: 0,
+                depth,
+            });
         }
         flatten(&item.down, depth + 1, out);
     }
 }
 
-pub fn open(path: &Path) -> Result<Value> {
+pub fn open(path: &Path) -> Result<Doc> {
     let path = path.to_path_buf();
     engine(move |docs| {
         let doc = load(&path)?;
-        let mut sizes = vec![];
-        for i in 0..doc.page_count()? {
-            let b = doc.load_page(i)?.bounds()?;
-            sizes.push([b.x1 - b.x0, b.y1 - b.y0]);
-        }
-        if sizes.is_empty() {
+        let pages = doc.page_count()? as usize;
+        if pages == 0 {
             bail!("the document has no pages");
         }
-        let mut outline = vec![];
-        if !outline_too_big(&path) {
-            flatten(&doc.outlines().unwrap_or_default(), 0, &mut outline);
-        }
-        let info = json!({
-            "engine": "pages", "h": docs.len(), "sizes": sizes, "toc": outline,
-            "title": doc.metadata(MetadataName::Title).unwrap_or_default(),
-            "author": doc.metadata(MetadataName::Author).unwrap_or_default(),
-        });
+        let first = size(&doc, 0)?;
         docs.push(Some(doc));
-        Ok(info)
+        Ok(Doc {
+            handle: docs.len() - 1,
+            pages,
+            first,
+        })
     })
 }
 
-pub fn close(h: i64) -> Result<Value> {
-    engine(move |docs| {
-        if let Some(slot) = docs.get_mut(h as usize) {
-            *slot = None;
+/// The contents of a document; its entries' chapters are pages.
+pub fn outline(path: &Path) -> Result<Vec<Toc>> {
+    let path = path.to_path_buf();
+    engine(move |_| {
+        let mut toc = vec![];
+        if !outline_too_big(&path) {
+            flatten(&load(&path)?.outlines().unwrap_or_default(), 0, &mut toc);
         }
-        Ok(json!({}))
+        Ok(toc)
     })
 }
 
@@ -153,6 +208,9 @@ pub fn describe(path: &Path) -> Result<(String, String, Option<Vec<u8>>)> {
     let path = path.to_path_buf();
     engine(move |_| {
         let doc = load(&path)?;
+        if doc.page_count()? == 0 {
+            bail!("the document has no pages");
+        }
         let cover = (|| -> Result<Vec<u8>> {
             let page = doc.load_page(0)?;
             let b = page.bounds()?;
@@ -180,43 +238,152 @@ pub fn describe(path: &Path) -> Result<(String, String, Option<Vec<u8>>)> {
     })
 }
 
-/// One page as RGBA: width and height (u32 little-endian), then the pixels.
-/// `scale` is pixels per point. `paper` and `ink` (0xRRGGBB) recolor white and black.
-pub fn render(a: &Value) -> Result<Reply> {
-    let (h, page) = (crate::int(a, "h")?, crate::int(a, "page")? as i32);
-    let scale = a["scale"].as_f64().unwrap_or(1.0) as f32;
-    let colors = a["paper"].as_i64().zip(a["ink"].as_i64());
-    engine(move |docs| {
-        let page = doc(docs, h)?.load_page(page)?;
-        let b = page.bounds()?;
-        // Never more than 16 megapixels, however far the reader zooms.
-        let scale = scale.min((16e6 / ((b.x1 - b.x0) * (b.y1 - b.y0)).max(1.0)).sqrt());
-        let mut pixmap = page.to_pixmap(
-            &Matrix::new_scale(scale, scale),
-            &Colorspace::device_rgb(),
-            false,
-            true,
-        )?;
-        if let Some((paper, ink)) = colors {
-            pixmap.tint(ink as i32, paper as i32)?;
+/// How to draw one page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    /// Width and height in pixels.
+    pub size: (usize, usize),
+    /// What white and black become (0xRRGGBB).
+    pub colors: Option<(u32, u32)>,
+}
+
+/// Draws a page in strips, each on its own core.
+fn paint(page: &Page, look: Look) -> Result<Picture> {
+    let (width, height) = look.size;
+    let b = page.bounds()?;
+    let x = width as f32 / (b.x1 - b.x0);
+    let y = height as f32 / (b.y1 - b.y0);
+    let matrix = Matrix::new(x, 0.0, 0.0, y, -b.x0 * x, -b.y0 * y);
+    let list = page.to_display_list(true)?;
+    let strip = &|top: usize, pixels: &mut [u32]| -> Result<()> {
+        let (w, h, top) = (width as i32, (pixels.len() / width) as i32, top as i32);
+        let mut map = Pixmap::new(&Colorspace::device_rgb(), 0, top, w, h, false)?;
+        map.clear_with(255)?;
+        let area = mupdf::Rect::new(0.0, top as f32, w as f32, (top + h) as f32);
+        list.run(&Device::from_pixmap(&map)?, &matrix, area)?;
+        if let Some((paper, ink)) = look.colors {
+            map.tint(ink as i32, paper as i32)?;
         }
-        let (w, height, n, stride) = (
-            pixmap.width() as usize,
-            pixmap.height() as usize,
-            pixmap.n() as usize,
-            pixmap.stride() as usize,
-        );
-        let samples = pixmap.samples();
-        let mut out = Vec::with_capacity(8 + w * height * 4 + 1);
-        out.extend((w as u32).to_le_bytes());
-        out.extend((height as u32).to_le_bytes());
-        for row in samples.chunks(stride).take(height) {
-            for px in row[..w * n].chunks(n) {
-                out.extend([px[0], px[1], px[2], 255]);
+        let (n, stride) = (map.n() as usize, map.stride() as usize);
+        let rows = map.samples().chunks(stride);
+        for (to, row) in pixels.chunks_mut(width).zip(rows) {
+            for (to, p) in to.iter_mut().zip(row.chunks_exact(n)) {
+                *to = u32::from_be_bytes([0, p[0], p[1], p[2]]);
             }
         }
-        Ok(Reply::Bytes(out))
+        Ok(())
+    };
+    let mut pixels = vec![0; width * height];
+    let rows = height.div_ceil(4).max(1);
+    let strips = pixels.chunks_mut(rows * width).enumerate();
+    std::thread::scope(|s| {
+        let run = |(i, pixels)| s.spawn(move || strip(i * rows, pixels));
+        let strips: Vec<_> = strips.map(run).collect();
+        let done = |s: ScopedJoinHandle<Result<()>>| s.join().unwrap_or(Ok(()));
+        strips.into_iter().try_for_each(done)
+    })?;
+    Ok(Picture {
+        width,
+        height,
+        pixels,
+        opaque: true,
     })
+}
+
+impl Doc {
+    fn ask<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Document) -> Result<T> + Send + 'static,
+        done: impl FnOnce(Result<T>) + Send + 'static,
+    ) {
+        let handle = self.handle;
+        send(move |docs| {
+            let doc = docs.get(handle).and_then(Option::as_ref);
+            done(doc.context("document is closed").and_then(work));
+        });
+    }
+
+    /// Sizes of the pages from `from` on, up to `count`.
+    pub fn sizes(
+        &self,
+        from: usize,
+        count: usize,
+        done: impl FnOnce(Result<Vec<[f32; 2]>>) + Send + 'static,
+    ) {
+        let end = (from + count).min(self.pages);
+        self.ask(move |doc| (from..end).map(|p| size(doc, p)).collect(), done);
+    }
+
+    pub fn render(
+        &self,
+        page: usize,
+        look: Look,
+        done: impl FnOnce(Result<Picture>) + Send + 'static,
+    ) {
+        self.ask(move |doc| paint(&doc.load_page(page as i32)?, look), done);
+    }
+
+    /// The page's text lines, for selection, and its links.
+    pub fn text(
+        &self,
+        page: usize,
+        done: impl FnOnce(Result<(Vec<Line>, Vec<Link>)>) + Send + 'static,
+    ) {
+        self.ask(
+            move |doc| {
+                let page = doc.load_page(page as i32)?;
+                let text = page.to_text_page(TextPageFlags::empty())?;
+                let mut lines = vec![];
+                for block in text.blocks() {
+                    for line in block.lines() {
+                        let (mut text, mut edges, mut end) = (String::new(), vec![], 0.0);
+                        for c in line.chars() {
+                            let Some(ch) = c.char() else { continue };
+                            let r = rect(&c.quad());
+                            text.push(ch);
+                            edges.push(r[0]);
+                            end = r[2];
+                        }
+                        if !text.trim().is_empty() {
+                            edges.push(end);
+                            let b = line.bounds();
+                            let rect = [b.x0, b.y0, b.x1, b.y1];
+                            lines.push(Line { rect, text, edges });
+                        }
+                    }
+                }
+                let links = page.links()?.map(|l| Link {
+                    rect: [l.bounds.x0, l.bounds.y0, l.bounds.x1, l.bounds.y1],
+                    page: l.dest.map(|d| d.loc.page_number as usize),
+                    url: l.uri,
+                });
+                Ok((lines, links.collect()))
+            },
+            done,
+        );
+    }
+
+    /// Where `q` occurs on `count` pages from `from`: page and place.
+    pub fn search(
+        &self,
+        q: &str,
+        from: usize,
+        count: usize,
+        done: impl FnOnce(Result<Vec<(usize, Rect)>>) + Send + 'static,
+    ) {
+        let (q, end) = (q.to_string(), (from + count).min(self.pages));
+        self.ask(
+            move |doc| {
+                let mut hits = vec![];
+                for p in from..end {
+                    let found = doc.load_page(p as i32)?.search(&q, 200)?;
+                    hits.extend(found.iter().map(|quad| (p, rect(quad))));
+                }
+                Ok(hits)
+            },
+            done,
+        );
+    }
 }
 
 fn rect(q: &mupdf::Quad) -> [f32; 4] {
@@ -228,60 +395,6 @@ fn rect(q: &mupdf::Quad) -> [f32; 4] {
     ]
 }
 
-/// The page's text lines for selection (`x` holds each character's left
-/// edge, then the last one's right edge) and its links.
-pub fn text(h: i64, page: i32) -> Result<Value> {
-    engine(move |docs| {
-        let page = doc(docs, h)?.load_page(page)?;
-        let text = page.to_text_page(TextPageFlags::empty())?;
-        let mut lines = vec![];
-        for block in text.blocks() {
-            for line in block.lines() {
-                let (mut t, mut x, mut end) = (String::new(), vec![], 0.0);
-                for c in line.chars() {
-                    let Some(ch) = c.char() else { continue };
-                    let r = rect(&c.quad());
-                    t.push(ch);
-                    x.push(r[0]);
-                    end = r[2];
-                }
-                if !t.trim().is_empty() {
-                    x.push(end);
-                    let b = line.bounds();
-                    lines.push(json!({ "r": [b.x0, b.y0, b.x1, b.y1], "t": t, "x": x }));
-                }
-            }
-        }
-        let links: Vec<Value> = page
-            .links()?
-            .map(|l| json!({ "r": [l.bounds.x0, l.bounds.y0, l.bounds.x1, l.bounds.y1], "p": l.dest.map(|d| d.loc.page_number), "u": l.uri }))
-            .collect();
-        Ok(json!({ "lines": lines, "links": links }))
-    })
-}
-
-/// Searches `count` pages from `from`; `next` is where to continue, if anywhere.
-pub fn search(a: &Value) -> Result<Value> {
-    let (h, from, count) = (
-        crate::int(a, "h")?,
-        crate::int(a, "from")? as i32,
-        a["count"].as_i64().unwrap_or(20) as i32,
-    );
-    let q = crate::text(a, "q")?.to_string();
-    engine(move |docs| {
-        let doc = doc(docs, h)?;
-        let pages = doc.page_count()?;
-        let end = (from + count).min(pages);
-        let mut hits = vec![];
-        for p in from..end {
-            for quad in doc.load_page(p)?.search(&q, 200)?.iter() {
-                hits.push(json!({ "p": p, "r": rect(quad) }));
-            }
-        }
-        Ok(json!({ "hits": hits, "next": (end < pages).then_some(end) }))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,23 +403,35 @@ mod tests {
     fn renders_a_page() {
         // The smallest useful PDF: one page with the word Hello.
         let pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 44>>stream\nBT /F1 24 Tf 20 40 Td (Hello world) Tj ET\nendstream\nendobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n";
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.pdf");
+        let path = std::env::temp_dir().join(format!("b-reader-{}.pdf", std::process::id()));
         std::fs::write(&path, pdf).unwrap();
-        let info = open(&path).unwrap();
-        assert_eq!(info["sizes"], json!([[200.0, 100.0]]));
-        let Reply::Bytes(px) = render(&json!({ "h": info["h"], "page": 0, "scale": 2.0 })).unwrap()
-        else {
-            panic!()
+        let doc = open(&path).unwrap();
+        assert_eq!((doc.pages, doc.first), (1, [200.0, 100.0]));
+        let (tx, rx) = channel();
+        let look = Look {
+            size: (400, 200),
+            colors: None,
         };
-        assert_eq!(px.len(), 8 + 400 * 200 * 4);
-        assert!(px[8..].chunks(4).any(|p| p[0] < 128), "some ink");
-        let t = text(info["h"].as_i64().unwrap(), 0).unwrap();
-        assert_eq!(t["lines"][0]["t"], "Hello world");
-        assert_eq!(t["lines"][0]["x"].as_array().unwrap().len(), 12);
-        let found = search(&json!({ "h": info["h"], "from": 0, "q": "world" })).unwrap();
-        assert_eq!(found["hits"].as_array().unwrap().len(), 1);
+        let to = tx.clone();
+        doc.render(0, look, move |image| {
+            let image = image.unwrap();
+            assert_eq!((image.width, image.height), (400, 200));
+            let ink = image.pixels.iter().any(|p| p & 0xff < 128);
+            to.send(ink).unwrap();
+        });
+        assert!(rx.recv().unwrap(), "some ink");
+        let to = tx.clone();
+        doc.text(0, move |text| {
+            let line = &text.unwrap().0[0];
+            to.send(line.text == "Hello world" && line.edges.len() == 12)
+                .unwrap();
+        });
+        assert!(rx.recv().unwrap());
+        doc.search("world", 0, 5, move |hits| {
+            tx.send(hits.unwrap().len() == 1).unwrap()
+        });
+        assert!(rx.recv().unwrap());
         assert_eq!(describe(&path).unwrap().2.unwrap()[1..4], *b"PNG");
-        close(info["h"].as_i64().unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -2,13 +2,51 @@
 //! right engine, reading positions, and highlights, notes and bookmarks.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, params};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::db::{self, db};
-use crate::{book, comic, net, pages};
+use crate::book::{self, Book};
+use crate::comic::{self, Comic};
+use crate::db::{self, db, view};
+use crate::{jobs, net, pages};
+
+/// A book as the library shows it.
+#[derive(Clone)]
+pub struct Row {
+    pub id: i64,
+    pub title: String,
+    pub author: String,
+    pub series: String,
+    pub description: String,
+    /// The file's format; empty until it is downloaded.
+    pub format: String,
+    /// From the catalog, so its file can be downloaded again.
+    pub remote: bool,
+    pub progress: f64,
+    pub opened: i64,
+    pub finished: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Show {
+    #[default]
+    All,
+    Reading,
+    Offline,
+    Finished,
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Sort {
+    #[default]
+    Recent,
+    Title,
+    Author,
+    Series,
+}
 
 fn is_comic(path: &Path) -> bool {
     path.is_dir()
@@ -24,86 +62,85 @@ pub(crate) fn cover_path(id: i64) -> Result<PathBuf> {
     Ok(dir.join(id.to_string()))
 }
 
-pub fn books(a: &Value) -> Result<Value> {
-    let mut filter = String::from("1");
-    let mut values = vec![];
-    match a["show"].as_str() {
-        Some("downloaded") => filter += " AND path IS NOT NULL",
-        Some("reading") => filter += " AND opened > 0 AND progress < 0.99 AND NOT finished",
-        Some("finished") => filter += " AND finished",
-        _ => {}
-    }
-    let query = db::fts_query(a["q"].as_str().unwrap_or(""));
+pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
+    let mut filter = String::from(match show {
+        Show::All => "1",
+        Show::Offline => "path IS NOT NULL",
+        Show::Reading => "opened > 0 AND progress < 0.99 AND NOT finished",
+        Show::Finished => "finished",
+    });
+    let query = db::fts_query(q);
     if !query.is_empty() {
-        filter += " AND id IN (SELECT CAST(substr(doc, 2) AS INTEGER) FROM search WHERE search MATCH ? AND doc LIKE 'b%')";
-        values.push(query);
+        filter += " AND id IN (SELECT CAST(substr(r.doc, 2) AS INTEGER) FROM search s
+                    JOIN search_rows r ON r.id = s.rowid WHERE s.search MATCH ? AND r.doc GLOB 'b*')";
     }
     // Calibre-Web names a series "Name [2]": by name, then by number.
     let series =
         "series = '', rtrim(substr(series, 1, instr(series || ' [', ' [') - 1)) COLLATE NOCASE,
         CAST(substr(series, instr(series, ' [') + 2) AS REAL), title COLLATE NOCASE";
-    let order = match a["sort"].as_str() {
-        Some("title") => "title COLLATE NOCASE".to_string(),
-        Some("author") => format!("author COLLATE NOCASE, {series}"),
-        Some("series") => series.to_string(),
-        _ => "opened DESC, added DESC, id DESC".to_string(),
+    let order = match sort {
+        Sort::Title => "title COLLATE NOCASE".to_string(),
+        Sort::Author => format!("author COLLATE NOCASE, {series}"),
+        Sort::Series => series.to_string(),
+        Sort::Recent => "opened DESC, added DESC, id DESC".to_string(),
     };
-    let db = db();
-    let mut stmt = db.prepare(&format!(
-        "SELECT id, title, author, series, description, path, remote IS NOT NULL, progress, opened, finished FROM books WHERE {filter} ORDER BY {order}"
+    let view = view();
+    let mut stmt = view.prepare_cached(&format!(
+        "SELECT id, title, author, series, description, path, remote IS NOT NULL, progress, opened, finished
+         FROM books WHERE {filter} ORDER BY {order}"
     ))?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(values), |r| {
-            let path: Option<String> = r.get(5)?;
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "author": r.get::<_, String>(2)?,
-                "series": r.get::<_, String>(3)?, "description": r.get::<_, String>(4)?,
-                "format": path.as_deref().map(|p| book::extension(Path::new(p))), "downloaded": path.is_some(),
-                "remote": r.get::<_, bool>(6)?, "progress": r.get::<_, f64>(7)?, "opened": r.get::<_, i64>(8)?,
-                "finished": r.get::<_, bool>(9)?,
-            }))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!(rows))
+    let values = (!query.is_empty()).then_some(query);
+    let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+        let path: Option<String> = r.get(5)?;
+        Ok(Row {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            author: r.get(2)?,
+            series: r.get(3)?,
+            description: r.get(4)?,
+            format: path.map_or(String::new(), |p| book::extension(Path::new(&p))),
+            remote: r.get(6)?,
+            progress: r.get(7)?,
+            opened: r.get(8)?,
+            finished: r.get(9)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Adds a local file (or a folder of pictures) to the library.
-pub fn import(path: &str) -> Result<Value> {
-    let path = Path::new(path);
+pub fn import(path: &Path) -> Result<i64> {
     let stored = db::to_stored(path);
-    if let Some(id) = db()
+    let known = db()
         .query_row("SELECT id FROM books WHERE path = ?", [&stored], |r| {
-            r.get::<_, i64>(0)
+            r.get(0)
         })
-        .optional()?
-    {
-        return Ok(json!({ "id": id }));
+        .optional()?;
+    if let Some(id) = known {
+        return Ok(id);
     }
     let extension = book::extension(path);
+    let mut text = None;
     let (title, author, description, cover) = if is_comic(path) {
-        let (title, author, cover) = comic::describe(path)?;
-        (title, author, String::new(), Some(cover))
+        let comic = comic::open(path)?;
+        let cover = comic.page(0)?;
+        (comic.title, comic.author, String::new(), Some(cover))
     } else if book::is_flow(&extension) {
-        match book::load(path) {
-            Ok(flow) => (flow.title, flow.author, flow.description, flow.cover),
-            Err(_) if extension == "epub" => {
-                book::validate_archive(path)?;
-                pages::describe(path).map(|(t, a, c)| (t, a, String::new(), c))?
-            }
-            Err(e) => return Err(e),
-        }
+        let (book, about) = book::load(path)?;
+        let names = (book.outline.title.clone(), book.outline.author.clone());
+        text = Some(book);
+        (names.0, names.1, about.description, about.cover)
     } else {
         let (title, author, cover) =
             pages::describe(path).with_context(|| format!("cannot open .{extension} files"))?;
         (title, author, String::new(), cover)
     };
-    let title = if title.trim().is_empty() {
-        path.file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        title
+    let title = match title.trim().is_empty() {
+        true => {
+            let stem = path.file_stem().unwrap_or_default();
+            stem.to_string_lossy().into_owned()
+        }
+        false => title,
     };
     let id = {
         let db = db();
@@ -112,24 +149,22 @@ pub fn import(path: &str) -> Result<Value> {
             params![title, author, description, stored, db::now()],
         )?;
         let id = db.last_insert_rowid();
-        db::index(
-            &db,
-            &format!("b{id}"),
-            "",
-            &title,
-            &format!("{author} {description}"),
-        )?;
+        let body = format!("{author} {description}");
+        db::index(&db, &format!("b{id}"), "", &title, &body)?;
         id
     };
     if let Some(cover) = cover {
         std::fs::write(cover_path(id)?, cover)?;
     }
-    Ok(json!({ "id": id }))
+    if let Some(book) = text {
+        remember(id, path, Arc::new(book));
+    }
+    Ok(id)
 }
 
 /// Removes a download (the catalog entry stays) or a local book's entry.
 /// Files outside the app's folder are never deleted.
-pub fn remove(id: i64) -> Result<Value> {
+pub fn remove(id: i64) -> Result<()> {
     let db = db();
     let (path, remote): (Option<String>, bool) = db.query_row(
         "SELECT path, remote IS NOT NULL FROM books WHERE id = ?",
@@ -143,6 +178,7 @@ pub fn remove(id: i64) -> Result<Value> {
         "DELETE FROM search_rows WHERE doc = ? AND part != ''",
         [format!("b{id}")],
     )?;
+    db.execute("DELETE FROM outlines WHERE book = ?", [id])?;
     if remote {
         db.execute("UPDATE books SET path = NULL WHERE id = ?", [id])?;
     } else {
@@ -157,7 +193,7 @@ pub fn remove(id: i64) -> Result<Value> {
         db.execute("DELETE FROM search_rows WHERE doc = ?", [format!("b{id}")])?;
         let _ = std::fs::remove_file(cover_path(id)?);
     }
-    Ok(json!({}))
+    Ok(())
 }
 
 pub fn cover(id: i64) -> Result<Vec<u8>> {
@@ -165,11 +201,12 @@ pub fn cover(id: i64) -> Result<Vec<u8>> {
     if let Ok(bytes) = std::fs::read(&path) {
         return Ok(bytes);
     }
-    let url: String = db().query_row("SELECT cover FROM books WHERE id = ?", [id], |r| r.get(0))?;
+    let url: String =
+        view().query_row("SELECT cover FROM books WHERE id = ?", [id], |r| r.get(0))?;
     if url.is_empty() {
         bail!("no cover");
     }
-    let bytes = crate::opds::image(&url)?;
+    let bytes = crate::opds::get(&url)?;
     std::fs::write(&path, &bytes)?;
     Ok(bytes)
 }
@@ -215,30 +252,36 @@ pub fn image(url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn set_finished(id: i64, finished: bool) -> Result<Value> {
-    db().execute(
-        "UPDATE books SET finished = ? WHERE id = ?",
-        params![finished, id],
-    )?;
-    Ok(json!({}))
+pub fn set_finished(id: i64, finished: bool) -> Result<()> {
+    let sql = "UPDATE books SET finished = ? WHERE id = ?";
+    db().execute(sql, params![finished, id])?;
+    Ok(())
 }
 
-pub fn set_position(a: &Value) -> Result<Value> {
-    db().execute(
-        "UPDATE books SET position = ?, progress = ? WHERE id = ?",
-        params![
-            crate::text(a, "position")?,
-            a["progress"].as_f64().unwrap_or(0.0),
-            crate::int(a, "id")?
-        ],
-    )?;
-    Ok(json!({}))
+pub fn set_position(id: i64, position: &Value, progress: f64) -> Result<()> {
+    db().prepare_cached("UPDATE books SET position = ?, progress = ? WHERE id = ?")?
+        .execute(params![position.to_string(), progress, id])?;
+    Ok(())
 }
 
-/// Opens a book in the engine for its format and returns what that engine's
-/// reader needs, plus the saved position.
-pub fn open(id: i64) -> Result<Value> {
-    let (path, position, title): (Option<String>, Option<String>, String) = db().query_row(
+pub enum Engine {
+    Flow(Arc<Book>),
+    Comic(Arc<Comic>),
+    Pages(pages::Doc),
+}
+
+pub struct Opened {
+    pub id: i64,
+    pub path: PathBuf,
+    pub title: String,
+    /// Where reading stopped, as that engine's reader saved it.
+    pub position: Value,
+    pub engine: Engine,
+}
+
+/// Opens a book in the engine for its format.
+pub fn open(id: i64) -> Result<Opened> {
+    let (path, position, title): (Option<String>, Option<String>, String) = view().query_row(
         "SELECT path, position, title FROM books WHERE id = ?",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -247,138 +290,153 @@ pub fn open(id: i64) -> Result<Value> {
     if !path.exists() {
         bail!("the file is gone: {}", path.display());
     }
-    let extension = book::extension(&path);
-    let mut info = if is_comic(&path) {
-        comic::open(&path)?
-    } else if book::is_flow(&extension) {
-        match book::open(&path) {
-            Ok(info) => info,
-            // Fixed-layout and damaged EPUBs go to the page engine.
-            Err(_) if extension == "epub" => {
-                book::validate_archive(&path)?;
-                pages::open(&path)?
+    let engine = if is_comic(&path) {
+        Engine::Comic(Arc::new(comic::open(&path)?))
+    } else if book::is_flow(&book::extension(&path)) {
+        Engine::Flow(match outline(id, &path) {
+            Some(book) => Arc::new(book),
+            None => {
+                let book = Arc::new(book::load(&path)?.0);
+                remember(id, &path, book.clone());
+                book
             }
-            Err(e) => return Err(e),
-        }
+        })
     } else {
-        pages::open(&path)?
+        Engine::Pages(pages::open(&path)?)
     };
-    db().execute(
-        "UPDATE books SET opened = ? WHERE id = ?",
-        params![db::now(), id],
-    )?;
-    if info["engine"] == "flow" {
-        index_text(id, info["h"].as_i64().unwrap_or(-1));
-    }
-    info["id"] = json!(id);
-    info["position"] = json!(position);
-    info["title"] = json!(title);
-    Ok(info)
+    jobs::run(jobs::Kind::Action, move || {
+        let sql = "UPDATE books SET opened = ? WHERE id = ?";
+        let _ = db().execute(sql, params![db::now(), id]);
+    });
+    Ok(Opened {
+        id,
+        path,
+        title,
+        position: position
+            .and_then(|p| serde_json::from_str(&p).ok())
+            .unwrap_or_default(),
+        engine,
+    })
 }
 
-/// Makes a book's text searchable from the library, once, in the background.
-fn index_text(id: i64, h: i64) {
-    // Keep a snapshot alive if the reader closes before indexing finishes.
-    let Ok(flow) = book::get(h) else { return };
-    crate::submit(move || {
+/// Tells one state of a file from another; the number at the end is the
+/// outline's own version.
+fn stamp(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH);
+    Some(format!("{}-{}-1", meta.len(), time.ok()?.as_nanos()))
+}
+
+/// The EPUB by its kept outline, when the file has not changed since.
+fn outline(id: i64, path: &Path) -> Option<Book> {
+    let sql = "SELECT data FROM outlines WHERE book = ? AND stamp = ?";
+    let data: String = view()
+        .prepare_cached(sql)
+        .ok()?
+        .query_row(params![id, stamp(path)?], |r| r.get(0))
+        .ok()?;
+    book::reopen(path, serde_json::from_str(&data).ok()?).ok()
+}
+
+/// In the background: makes a book's text searchable from the library, once,
+/// and keeps an EPUB's outline for the next opening.
+fn remember(id: i64, path: &Path, book: Arc<Book>) {
+    let stamp = stamp(path);
+    jobs::run(jobs::Kind::Action, move || {
         let _ = (|| -> Result<()> {
             let doc = format!("b{id}");
-            if db()
-                .query_row(
-                    "SELECT 1 FROM search_rows WHERE doc = ? AND part != ''",
-                    [&doc],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some()
-            {
-                return Ok(());
-            }
-            let chapters: Vec<String> = flow
-                .chapters
-                .iter()
-                .map(|c| {
-                    c.blocks
-                        .iter()
-                        .map(|b| b.text())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
+            let texts: Vec<String> = (0..book.outline.lens.len())
+                .filter_map(|i| Some(book.chapter(i)?.text()))
                 .collect();
             let mut db = db();
             let tx = db.transaction()?;
             let title: String =
                 tx.query_row("SELECT title FROM books WHERE id = ?", [id], |r| r.get(0))?;
-            tx.execute(
-                "DELETE FROM search_rows WHERE doc = ? AND part != ''",
-                [&doc],
-            )?;
-            for (i, text) in chapters.iter().enumerate() {
-                db::index(&tx, &doc, &(i + 1).to_string(), &title, text)?;
+            let indexed = "SELECT 1 FROM search_rows WHERE doc = ? AND part != ''";
+            if !tx.prepare(indexed)?.exists([&doc])? {
+                for (i, text) in texts.iter().enumerate() {
+                    db::index(&tx, &doc, &(i + 1).to_string(), &title, text.trim_end())?;
+                }
+            }
+            if let Some(stamp) = stamp.filter(|_| book.is_epub()) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO outlines VALUES (?, ?, ?)",
+                    params![id, stamp, serde_json::to_string(&book.outline)?],
+                )?;
             }
             Ok(tx.commit()?)
         })();
     });
 }
 
-pub fn marks(doc: Option<&str>) -> Result<Value> {
-    let db = db();
-    let mut stmt = db.prepare("SELECT id, doc, kind, pos, text, note, created FROM marks WHERE ?1 IS NULL OR doc = ?1 ORDER BY created")?;
-    let rows = stmt
-        .query_map([doc], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?, "doc": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?,
-                "pos": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or(Value::Null),
-                "text": r.get::<_, String>(4)?, "note": r.get::<_, String>(5)?, "created": r.get::<_, i64>(6)?,
-            }))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!(rows))
+/// A highlight, with or without a note, or a bookmark.
+#[derive(Clone)]
+pub struct Mark {
+    pub id: i64,
+    /// 'b<book id>' or 'a<article id>'.
+    pub doc: String,
+    pub bookmark: bool,
+    pub pos: Value,
+    pub text: String,
+    pub note: String,
+    pub created: i64,
 }
 
-pub fn mark_add(a: &Value) -> Result<Value> {
+/// The marks of one document, or all of them, oldest first.
+pub fn marks(doc: Option<&str>) -> Result<Vec<Mark>> {
+    let view = view();
+    let mut stmt = view.prepare_cached(
+        "SELECT id, doc, kind = 'bookmark', pos, text, note, created FROM marks
+         WHERE ?1 IS NULL OR doc = ?1 ORDER BY created, id",
+    )?;
+    let rows = stmt.query_map([doc], |r| {
+        let pos: String = r.get(3)?;
+        Ok(Mark {
+            id: r.get(0)?,
+            doc: r.get(1)?,
+            bookmark: r.get(2)?,
+            pos: serde_json::from_str(&pos).unwrap_or_default(),
+            text: r.get(4)?,
+            note: r.get(5)?,
+            created: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Stores a new mark and returns its id.
+pub fn mark_add(doc: &str, bookmark: bool, pos: &Value, text: &str, note: &str) -> Result<i64> {
+    let kind = if bookmark { "bookmark" } else { "highlight" };
     let db = db();
     db.execute(
         "INSERT INTO marks(doc, kind, pos, text, note, created) VALUES (?, ?, ?, ?, ?, ?)",
-        params![
-            crate::text(a, "doc")?,
-            crate::text(a, "kind")?,
-            a["pos"].to_string(),
-            a["text"].as_str().unwrap_or(""),
-            a["note"].as_str().unwrap_or(""),
-            db::now()
-        ],
+        params![doc, kind, pos.to_string(), text, note, db::now()],
     )?;
-    Ok(json!({ "id": db.last_insert_rowid() }))
+    Ok(db.last_insert_rowid())
 }
 
-pub fn mark_note(id: i64, note: &str) -> Result<Value> {
-    db().execute("UPDATE marks SET note = ? WHERE id = ?", params![note, id])?;
-    Ok(json!({}))
-}
-
-/// Replaces where a mark is and how it looks (its highlight color).
-pub fn mark_pos(a: &Value) -> Result<Value> {
+/// Replaces a mark's place, look and note.
+pub fn mark_update(mark: &Mark) -> Result<()> {
     db().execute(
-        "UPDATE marks SET pos = ? WHERE id = ?",
-        params![a["pos"].to_string(), crate::int(a, "id")?],
+        "UPDATE marks SET pos = ?, note = ? WHERE id = ?",
+        params![mark.pos.to_string(), mark.note, mark.id],
     )?;
-    Ok(json!({}))
+    Ok(())
 }
 
-pub fn mark_delete(id: i64) -> Result<Value> {
+pub fn mark_delete(id: i64) -> Result<()> {
     db().execute("DELETE FROM marks WHERE id = ?", [id])?;
-    Ok(json!({}))
+    Ok(())
 }
 
 /// Writes one Markdown note per book or article that has highlights, notes
-/// or bookmarks into `dir`. The files are rewritten whole each time.
-pub fn export(dir: &str) -> Result<Value> {
+/// or bookmarks into `dir`, and returns how many. The files are rewritten
+/// whole each time.
+pub fn export(dir: &Path) -> Result<usize> {
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let owner = db::setting("export_owner").context("missing export identity")?;
     let prefix = format!("<!-- B-Reader export: {owner}:");
-    let dir = Path::new(dir);
     std::fs::create_dir_all(dir)?;
     let db = db();
     let mut stmt =
@@ -507,5 +565,5 @@ pub fn export(dir: &str) -> Result<Value> {
             std::fs::remove_file(entry.path())?;
         }
     }
-    Ok(json!({ "notes": written }))
+    Ok(written)
 }
