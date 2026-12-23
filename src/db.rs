@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Value, json};
+use anyhow::Result;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 struct State {
     db: Mutex<Connection>,
+    view: Mutex<Connection>,
     data: PathBuf,
     cache: PathBuf,
 }
@@ -44,6 +44,26 @@ CREATE INDEX marks_doc ON marks(doc);
 CREATE VIRTUAL TABLE search USING fts5(title, body, doc UNINDEXED, part UNINDEXED);
 ";
 
+/// Version 5: articles with their list line (excerpt, picture) stored ahead
+/// of the text, so lists never read whole articles, and outlines of EPUBs.
+const LISTS: &str = "
+CREATE TABLE articles_v5(
+    id INTEGER PRIMARY KEY, feed TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
+    url TEXT NOT NULL, published INTEGER NOT NULL, read INTEGER NOT NULL, starred INTEGER NOT NULL,
+    full_retry INTEGER NOT NULL DEFAULT 0, excerpt TEXT NOT NULL DEFAULT '', thumb TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL, full TEXT);
+INSERT INTO articles_v5(id, feed, title, author, url, published, read, starred, full_retry, content, full)
+    SELECT id, feed, title, author, url, published, read, starred, full_retry, content, full FROM articles;
+DROP TABLE articles;
+ALTER TABLE articles_v5 RENAME TO articles;
+CREATE INDEX articles_feed ON articles(feed, published DESC, id DESC);
+CREATE INDEX articles_published ON articles(published DESC, id DESC);
+CREATE INDEX articles_unread ON articles(published DESC, id DESC, feed) WHERE NOT read;
+CREATE INDEX articles_starred ON articles(published DESC, id DESC) WHERE starred;
+CREATE TABLE outlines(book INTEGER PRIMARY KEY, stamp TEXT NOT NULL, data TEXT NOT NULL);
+";
+
+/// Opens the database in `data`, bringing it up to date first.
 pub fn init(data: &str, cache: &str) -> Result<()> {
     if STATE.get().is_some() {
         return Ok(());
@@ -62,8 +82,11 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
             .open(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     }
-    let mut db = Connection::open(path)?;
+    let mut db = Connection::open(&path)?;
+    db.pragma_update(None, "busy_timeout", 10_000)?;
     db.pragma_update(None, "journal_mode", "WAL")?;
+    // Nothing is corrupted by a power cut, though the last change may be lost.
+    db.pragma_update(None, "synchronous", "NORMAL")?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version == 0 {
         db.execute_batch(&format!("BEGIN;{SCHEMA}PRAGMA user_version = 1;COMMIT;"))?;
@@ -125,12 +148,38 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
              PRAGMA user_version = 4; COMMIT;",
         )?;
     }
-    db.execute(
-        "INSERT OR IGNORE INTO settings VALUES ('export_owner', lower(hex(randomblob(16))))",
-        [],
+    if version < 5 {
+        let tx = db.transaction()?;
+        tx.execute_batch(LISTS)?;
+        {
+            let mut all =
+                tx.prepare("SELECT id, url, content, coalesce(full, '') FROM articles")?;
+            let mut set = tx.prepare("UPDATE articles SET excerpt = ?, thumb = ? WHERE id = ?")?;
+            let mut rows = all.query([])?;
+            while let Some(r) = rows.next()? {
+                let (id, url): (i64, String) = (r.get(0)?, r.get(1)?);
+                let (content, full) = (r.get_ref(2)?.as_str()?, r.get_ref(3)?.as_str()?);
+                let (excerpt, thumb) = crate::feeds::list_line(content, full, &url);
+                set.execute(params![excerpt, thumb, id])?;
+            }
+        }
+        tx.pragma_update(None, "user_version", 5)?;
+        tx.commit()?;
+    }
+    if version < 5 {
+        db.execute(
+            "INSERT OR IGNORE INTO settings VALUES ('export_owner', lower(hex(randomblob(16))))",
+            [],
+        )?;
+    }
+    let view = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    view.pragma_update(None, "busy_timeout", 10_000)?;
     let _ = STATE.set(State {
         db: Mutex::new(db),
+        view: Mutex::new(view),
         data: data.into(),
         cache: cache.into(),
     });
@@ -160,8 +209,22 @@ fn state() -> &'static State {
     STATE.get().expect("init was not called")
 }
 
+/// The connection that writes.
 pub fn db() -> MutexGuard<'static, Connection> {
     state().db.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A second connection for reading, which never waits for a writer.
+pub fn view() -> MutexGuard<'static, Connection> {
+    state().view.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Puts everything into the one file before the app ends, so the next start
+/// need not go through the log beside it.
+pub fn tidy() {
+    if STATE.get().is_some() {
+        let _ = db().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
 }
 
 pub fn data_dir() -> &'static Path {
@@ -189,12 +252,14 @@ pub fn from_stored(path: &str) -> PathBuf {
 }
 
 pub fn setting(key: &str) -> Option<String> {
-    db().query_row("SELECT value FROM settings WHERE key = ?", [key], |r| {
-        r.get(0)
-    })
-    .optional()
-    .ok()
-    .flatten()
+    let view = view();
+    let mut stmt = view
+        .prepare_cached("SELECT value FROM settings WHERE key = ?")
+        .ok()?;
+    stmt.query_row([key], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten()
 }
 
 pub fn set_setting(key: &str, value: &str) -> Result<()> {
@@ -236,25 +301,75 @@ pub fn fts_query(q: &str) -> String {
     }
 }
 
+pub struct Hit {
+    /// 'a<article id>' or 'b<book id>'.
+    pub doc: String,
+    /// The chapter counted from 1, or empty for title, author and description.
+    pub part: String,
+    pub title: String,
+    pub row: i64,
+}
+
 /// Articles and books matching `q`, best first.
-pub fn search(q: &str) -> Result<Value> {
+pub fn search(q: &str) -> Result<Vec<Hit>> {
     let query = fts_query(q);
     if query.is_empty() {
-        return Ok(json!([]));
+        return Ok(vec![]);
     }
-    let db = db();
-    let mut stmt = db.prepare(
-        "SELECT doc, part, title, snippet(search, 1, '', '', '…', 16)
-         FROM search WHERE search MATCH ? ORDER BY bm25(search, 8.0, 1.0) LIMIT 100",
+    let view = view();
+    let mut stmt = view.prepare_cached(
+        "SELECT r.doc, r.part, r.title, r.id FROM
+            (SELECT rowid, bm25(search, 8.0, 1.0) AS rank FROM search WHERE search MATCH ? ORDER BY rank LIMIT 100) s
+         JOIN search_rows r ON r.id = s.rowid ORDER BY s.rank",
     )?;
-    let rows = stmt
-        .query_map(params![query], |r| {
-            Ok(json!({
-                "doc": r.get::<_, String>(0)?, "part": r.get::<_, String>(1)?,
-                "title": r.get::<_, String>(2)?, "snippet": r.get::<_, String>(3)?,
-            }))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .context("search")?;
-    Ok(json!(rows))
+    let rows = stmt.query_map([query], |r| {
+        Ok(Hit {
+            doc: r.get(0)?,
+            part: r.get(1)?,
+            title: r.get(2)?,
+            row: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The words around a hit. Asked for only when the hit comes on screen.
+pub fn snippet(q: &str, row: i64) -> Result<String> {
+    let view = view();
+    let mut stmt = view.prepare_cached("SELECT body FROM search_rows WHERE id = ?")?;
+    let around: Option<String> =
+        stmt.query_row([row], |r| Ok(around(q, r.get_ref(0)?.as_str()?)))?;
+    if let Some(around) = around {
+        return Ok(around);
+    }
+    // Matched some other way: without its accents, or in the title only.
+    let mut stmt = view.prepare_cached(
+        "SELECT snippet(search, 1, '', '', '…', 16) FROM search WHERE search MATCH ? AND rowid = ?",
+    )?;
+    Ok(stmt.query_row(params![fts_query(q), row], |r| r.get(0))?)
+}
+
+/// Some words of `body` from shortly before the first word of `q` on.
+fn around(q: &str, body: &str) -> Option<String> {
+    let mut words = q.split(|c: char| !c.is_alphanumeric());
+    let word = words.find(|w| !w.is_empty())?.to_ascii_lowercase();
+    let part = words.all(str::is_empty); // the last word may still be growing
+    let lower = body.to_ascii_lowercase();
+    let whole = |at: &usize| {
+        let after = &lower[at + word.len()..];
+        !lower[..*at].ends_with(char::is_alphanumeric)
+            && (part || !after.starts_with(char::is_alphanumeric))
+    };
+    let at = lower.match_indices(&word).map(|m| m.0).find(whole)?;
+    let before = body[..at].rmatch_indices(char::is_whitespace);
+    let from = before.map(|m| m.0 + m.1.len()).nth(4).unwrap_or(0);
+    let mut out = String::from(if from > 0 { "…" } else { "" });
+    let mut words = body[from..].split_whitespace();
+    for word in words.by_ref().take(16) {
+        out.push_str(word);
+        out.push(' ');
+    }
+    out.pop();
+    out.push_str(if words.next().is_some() { "…" } else { "" });
+    Some(out)
 }

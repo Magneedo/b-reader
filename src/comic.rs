@@ -6,24 +6,26 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
 
-use crate::db;
+use crate::zip::Zip;
+use crate::{db, dom};
+
+const LARGEST: u64 = 64 << 20;
 
 enum Pages {
-    Zip(PathBuf, Vec<String>),
+    /// Entries of the archive, in reading order.
+    Zip(Zip, Vec<usize>),
     Files(Vec<PathBuf>),
 }
 
-struct Comic {
+pub struct Comic {
     pages: Pages,
-    info: Option<String>,
+    pub title: String,
+    pub author: String,
+    pub right_to_left: bool,
 }
-
-static OPEN: Mutex<Vec<Option<Arc<Comic>>>> = Mutex::new(Vec::new());
 
 fn is_picture(name: &str) -> bool {
     let lower = name.to_lowercase();
@@ -31,7 +33,7 @@ fn is_picture(name: &str) -> bool {
         && !lower.starts_with("__macosx")
         && ["jpg", "jpeg", "png", "gif", "webp", "bmp"]
             .iter()
-            .any(|e| lower.ends_with(&format!(".{e}")))
+            .any(|e| lower.strip_suffix(e).is_some_and(|n| n.ends_with('.')))
 }
 
 /// Orders names the way people number files: page2 before page10.
@@ -69,7 +71,7 @@ fn natural(a: &str, b: &str) -> Ordering {
 
 /// Unpacks a RAR, 7z or tar archive's pictures into its own cache folder,
 /// reused while the archive is unchanged. Other open comics keep their files.
-fn unpack(path: &Path, kind: &str) -> Result<(Vec<PathBuf>, Option<String>)> {
+fn unpack(path: &Path) -> Result<(Vec<PathBuf>, Option<Vec<u8>>)> {
     let meta = std::fs::metadata(path)?;
     let modified = meta
         .modified()
@@ -96,7 +98,7 @@ fn unpack(path: &Path, kind: &str) -> Result<(Vec<PathBuf>, Option<String>)> {
         let staging = root.join(format!(".{key}.{}.{attempt}", std::process::id()));
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
-        let extracted = extract(path, kind, &staging);
+        let extracted = extract(path, &staging);
         // If another attempt published first, the rename fails (the folder
         // is not empty) and that complete copy is used.
         if extracted.is_ok() {
@@ -109,84 +111,47 @@ fn unpack(path: &Path, kind: &str) -> Result<(Vec<PathBuf>, Option<String>)> {
         .lines()
         .map(|l| dir.join(l))
         .collect();
-    Ok((
-        files,
-        std::fs::read_to_string(dir.join("ComicInfo.xml")).ok(),
-    ))
+    Ok((files, std::fs::read(dir.join("ComicInfo.xml")).ok()))
 }
 
 /// Writes the pictures, ComicInfo.xml and finally the page index into `dir`.
-fn extract(path: &Path, kind: &str, dir: &Path) -> Result<()> {
+fn extract(path: &Path, dir: &Path) -> Result<()> {
     let mut names: Vec<(String, String)> = vec![];
     let mut info = None;
     let mut total = 0u64;
-    let mut keep = |name: &str, data: &mut dyn Read| -> Result<()> {
+    let mut buffer = vec![0u8; 256 << 10];
+    crate::archive::entries(path, |name, read| {
         if name.eq_ignore_ascii_case("ComicInfo.xml") {
-            let mut text = String::new();
-            data.take(1 << 20).read_to_string(&mut text)?;
+            let mut text = vec![];
+            loop {
+                let n = read(&mut buffer)?;
+                if n == 0 || text.len() > 1 << 20 {
+                    break;
+                }
+                text.extend_from_slice(&buffer[..n]);
+            }
             info = Some(text);
         } else if is_picture(name) {
-            let file = format!(
-                "{}.{}",
-                names.len(),
-                name.rsplit('.').next().unwrap_or("jpg")
-            );
-            let copied = std::io::copy(
-                &mut data.take((64 << 20) + 1),
-                &mut File::create(dir.join(&file))?,
-            )?;
-            total += copied;
-            if copied > 64 << 20 || total > 1 << 30 {
-                bail!("comic exceeds the extraction size limit");
+            let end = name.rsplit('.').next().unwrap_or("jpg");
+            let file = format!("{}.{end}", names.len());
+            let mut out = File::create(dir.join(&file))?;
+            let mut size = 0;
+            loop {
+                let n = read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                size += n as u64;
+                total += n as u64;
+                if size > LARGEST || total > 1 << 30 {
+                    bail!("comic exceeds the extraction size limit");
+                }
+                out.write_all(&buffer[..n])?;
             }
             names.push((name.to_string(), file));
         }
         Ok(())
-    };
-    match kind {
-        "rar" => {
-            let mut archive = unrar::Archive::new(path).open_for_processing()?;
-            while let Some(header) = archive.read_header()? {
-                let name = header.entry().filename.to_string_lossy().replace('\\', "/");
-                archive = if header.entry().is_file()
-                    && (is_picture(&name) || name.eq_ignore_ascii_case("ComicInfo.xml"))
-                {
-                    if header.entry().unpacked_size > 64 << 20 {
-                        bail!("comic entry is too large");
-                    }
-                    let (data, rest) = header.read()?;
-                    keep(&name, &mut data.as_slice())?;
-                    rest
-                } else {
-                    header.skip()?
-                };
-            }
-        }
-        "7z" => {
-            let mut failed = None;
-            sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::empty())?
-                .for_each_entries(|entry, reader| {
-                    if !entry.is_directory()
-                        && let Err(e) = keep(&entry.name().replace('\\', "/"), reader)
-                    {
-                        failed = Some(e);
-                        return Ok(false);
-                    }
-                    std::io::copy(reader, &mut std::io::sink())?;
-                    Ok(true)
-                })?;
-            if let Some(e) = failed {
-                return Err(e);
-            }
-        }
-        _ => {
-            for entry in tar::Archive::new(File::open(path)?).entries()? {
-                let mut entry = entry?;
-                let name = entry.path()?.to_string_lossy().into_owned();
-                keep(&name, &mut entry)?;
-            }
-        }
-    }
+    })?;
     names.sort_by(|a, b| natural(&a.0, &b.0));
     if let Some(info) = info {
         std::fs::write(dir.join("ComicInfo.xml"), info)?;
@@ -198,175 +163,81 @@ fn extract(path: &Path, kind: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn load(path: &Path) -> Result<Comic> {
-    if path.is_dir() {
+/// Opens a comic, unpacking it when its archive needs that.
+pub fn open(path: &Path) -> Result<Comic> {
+    let (pages, info) = if path.is_dir() {
         let mut files: Vec<PathBuf> = std::fs::read_dir(path)?
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.is_file() && is_picture(&p.to_string_lossy()))
             .collect();
         files.sort_by(|a, b| natural(&a.to_string_lossy(), &b.to_string_lossy()));
-        return Ok(Comic {
-            pages: Pages::Files(files),
-            info: std::fs::read_to_string(path.join("ComicInfo.xml")).ok(),
-        });
-    }
-    // By content, not extension: many .cbr files are really ZIP.
-    let mut magic = [0u8; 8];
-    let _ = File::open(path)?.read(&mut magic)?;
-    let comic = if magic.starts_with(b"PK") {
-        let mut zip = zip::ZipArchive::new(File::open(path)?)?;
-        if zip.len() > 20_000 {
-            bail!("too many entries in this comic");
-        }
-        let mut names: Vec<String> = zip
-            .file_names()
-            .filter_map(|n| n.ok())
-            .filter(|n| is_picture(n))
-            .map(|n| n.into_owned())
-            .collect();
-        names.sort_by(|a, b| natural(a, b));
-        let info = zip.by_name("ComicInfo.xml").ok().and_then(|mut f| {
-            let mut s = String::new();
-            f.by_ref()
-                .take(1 << 20)
-                .read_to_string(&mut s)
-                .ok()
-                .map(|_| s)
-        });
-        Comic {
-            pages: Pages::Zip(path.to_path_buf(), names),
-            info,
-        }
+        let info = std::fs::read(path.join("ComicInfo.xml")).ok();
+        (Pages::Files(files), info)
     } else {
-        let kind = if magic.starts_with(b"Rar!") {
-            "rar"
-        } else if magic.starts_with(b"7z\xbc\xaf") {
-            "7z"
+        // By content, not extension: many .cbr files are really ZIP.
+        let mut magic = [0u8; 2];
+        let _ = File::open(path)?.read(&mut magic)?;
+        if &magic == b"PK" {
+            let zip = Zip::open(path)?;
+            if zip.entries.len() > 20_000 {
+                bail!("too many entries in this comic");
+            }
+            let pictures = |&i: &usize| is_picture(&zip.entries[i].name);
+            let mut pages: Vec<usize> = (0..zip.entries.len()).filter(pictures).collect();
+            pages.sort_by(|a, b| natural(&zip.entries[*a].name, &zip.entries[*b].name));
+            let info = zip.read("ComicInfo.xml").ok();
+            (Pages::Zip(zip, pages), info)
         } else {
-            "tar"
-        };
-        let (files, info) = unpack(path, kind)?;
-        Comic {
-            pages: Pages::Files(files),
-            info,
+            let (files, info) = unpack(path)?;
+            (Pages::Files(files), info)
         }
     };
+    let info = crate::book::decode(&info.unwrap_or_default());
+    let info = dom::parse_xml(&info);
+    let field = |name| {
+        let text = info.find(0, name).map(|n| info.text(n));
+        text.unwrap_or_default().trim().to_string()
+    };
+    let (series, number, title) = (field("Series"), field("Number"), field("Title"));
+    let comic = Comic {
+        pages,
+        title: match (series.is_empty(), number.is_empty(), title.is_empty()) {
+            (false, false, false) => format!("{series} #{number}: {title}"),
+            (false, false, true) => format!("{series} #{number}"),
+            (_, _, true) => series,
+            _ => title,
+        },
+        author: field("Writer"),
+        right_to_left: field("Manga") == "YesAndRightToLeft",
+    };
+    if comic.count() == 0 {
+        bail!("no pictures inside");
+    }
     Ok(comic)
 }
 
 impl Comic {
-    fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         match &self.pages {
-            Pages::Zip(_, names) => names.len(),
+            Pages::Zip(_, pages) => pages.len(),
             Pages::Files(files) => files.len(),
         }
     }
 
-    fn page(&self, i: usize) -> Result<Vec<u8>> {
-        match &self.pages {
-            Pages::Zip(path, names) => {
-                let mut zip = zip::ZipArchive::new(File::open(path)?)?;
-                let mut file = zip.by_name(names.get(i).context("no such page")?)?;
-                if file.size() > 64 << 20 {
-                    bail!("comic picture is too large");
-                }
-                let mut out = vec![];
-                file.by_ref().take((64 << 20) + 1).read_to_end(&mut out)?;
-                if out.len() > 64 << 20 {
-                    bail!("comic picture is too large");
-                }
-                Ok(out)
-            }
-            Pages::Files(files) => {
-                let path = files.get(i).context("no such page")?;
-                if std::fs::metadata(path)?.len() > 64 << 20 {
-                    bail!("comic picture is too large");
-                }
-                Ok(std::fs::read(path)?)
-            }
-        }
-    }
-
-    /// A ComicInfo.xml field.
-    fn field(&self, name: &str) -> String {
-        let Some(doc) = self
-            .info
-            .as_deref()
-            .and_then(|i| roxmltree::Document::parse(i).ok())
-        else {
-            return String::new();
+    pub fn page(&self, i: usize) -> Result<Vec<u8>> {
+        let size = match &self.pages {
+            Pages::Zip(zip, pages) => zip.entries[*pages.get(i).context("no such page")?].size,
+            Pages::Files(files) => std::fs::metadata(files.get(i).context("no such page")?)?.len(),
         };
-        doc.descendants()
-            .find(|n| n.tag_name().name() == name)
-            .and_then(|n| n.text())
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    }
-
-    fn title(&self) -> String {
-        match (
-            self.field("Series"),
-            self.field("Number"),
-            self.field("Title"),
-        ) {
-            (s, n, t) if !s.is_empty() && !n.is_empty() && !t.is_empty() => {
-                format!("{s} #{n}: {t}")
-            }
-            (s, n, _) if !s.is_empty() && !n.is_empty() => format!("{s} #{n}"),
-            (s, _, t) => {
-                if t.is_empty() {
-                    s
-                } else {
-                    t
-                }
-            }
+        if size > LARGEST {
+            bail!("comic picture is too large");
+        }
+        match &self.pages {
+            Pages::Zip(zip, pages) => zip.entry(pages[i]),
+            Pages::Files(files) => Ok(std::fs::read(&files[i])?),
         }
     }
-}
-
-pub fn open(path: &Path) -> Result<Value> {
-    let comic = load(path)?;
-    if comic.len() == 0 {
-        bail!("no pictures inside");
-    }
-    let info = json!({
-        "engine": "comic", "pages": comic.len(), "title": comic.title(), "author": comic.field("Writer"),
-        "rtl": comic.field("Manga") == "YesAndRightToLeft",
-    });
-    let mut open = OPEN.lock().unwrap();
-    open.push(Some(Arc::new(comic)));
-    let mut info = info;
-    info["h"] = json!(open.len() - 1);
-    Ok(info)
-}
-
-/// Title, writer and the first page, for the library.
-pub fn describe(path: &Path) -> Result<(String, String, Vec<u8>)> {
-    let comic = load(path)?;
-    if comic.len() == 0 {
-        bail!("no pictures inside");
-    }
-    Ok((comic.title(), comic.field("Writer"), comic.page(0)?))
-}
-
-pub fn page(h: i64, i: usize) -> Result<Vec<u8>> {
-    let comic = OPEN
-        .lock()
-        .unwrap()
-        .get(h as usize)
-        .cloned()
-        .flatten()
-        .context("comic is closed")?;
-    comic.page(i)
-}
-
-pub fn close(h: i64) -> Value {
-    if let Some(slot) = OPEN.lock().unwrap().get_mut(h as usize) {
-        *slot = None;
-    }
-    json!({})
 }
 
 #[cfg(test)]

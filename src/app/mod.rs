@@ -1,0 +1,527 @@
+//! The app itself: four pages, the readers, and what they share.
+
+mod browse;
+mod feeds;
+mod flow;
+mod library;
+mod paged;
+mod pictures;
+mod prefs;
+mod reader;
+mod search;
+mod settings;
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+
+use crate::db;
+use crate::jobs::{self, Kind};
+use crate::ui::*;
+pub use pictures::Pictures;
+
+pub const NAME: &str = "B-Reader";
+pub const ZOOMS: [i32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
+
+const PAGES: [(char, &str); 4] = [
+    (icons::RSS_FEED, "Feeds"),
+    (icons::MENU_BOOK, "Library"),
+    (icons::SEARCH, "Search"),
+    (icons::SETTINGS, "Settings"),
+];
+
+type Keys = Vec<(&'static str, &'static str)>;
+
+/// Where a page puts one thing below the other.
+pub struct Column {
+    pub r: Rect,
+    pub y: f32,
+}
+
+impl Column {
+    pub fn new(r: Rect) -> Column {
+        Column { r, y: r.y }
+    }
+    pub fn take(&mut self, h: f32) -> Rect {
+        self.y += h;
+        rect(self.r.x, self.y - h, self.r.w, h)
+    }
+    /// The rest of the page, for text that says how tall it got.
+    pub fn rest(&self) -> Rect {
+        rect(self.r.x, self.y, self.r.w, 0.0)
+    }
+    pub fn height(&self) -> f32 {
+        self.y - self.r.y
+    }
+}
+
+/// The middle of `r`, up to `width` wide.
+fn middle(r: Rect, width: f32) -> Rect {
+    let width = r.w.min(width);
+    rect(r.x + (r.w - width) / 2.0, r.y, width, r.h)
+}
+
+/// Puts things side by side, and on the next line when there is no room.
+pub struct Wrap {
+    r: Rect,
+    x: f32,
+    pub y: f32,
+    height: f32,
+    gap: f32,
+}
+
+impl Wrap {
+    pub fn new(r: Rect, height: f32) -> Wrap {
+        Wrap {
+            r,
+            x: r.x,
+            y: r.y,
+            height,
+            gap: 8.0,
+        }
+    }
+    pub fn place(&mut self, w: f32) -> Rect {
+        if self.x > self.r.x && self.x + w > self.r.right() {
+            self.x = self.r.x;
+            self.y += self.height + self.gap;
+        }
+        let place = rect(self.x, self.y, w.min(self.r.w), self.height);
+        self.x += w + self.gap;
+        place
+    }
+    pub fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+    pub fn buttons(&mut self, ui: &mut Ui, labels: &[&str], kind: Kind_) -> Option<usize> {
+        let mut clicked = None;
+        for (i, label) in labels.iter().enumerate() {
+            let width = ui.button_width(None, label);
+            if ui.button(self.place(width), kind, None, label) {
+                clicked = Some(i);
+            }
+        }
+        clicked
+    }
+}
+
+pub use crate::ui::Kind as Kind_;
+
+pub struct App {
+    page: usize,
+    feeds: feeds::Page,
+    library: library::Page,
+    search: search::Page,
+    settings: settings::Page,
+    browse: Option<browse::Browse>,
+    pub reader: Option<reader::Reader>,
+    /// How reading looks, and the sheet to change it when it is open.
+    prefs: prefs::Prefs,
+    reading: Option<prefs::Sheet>,
+    /// Counts articles opened, to tell a late answer from the one awaited.
+    runs: u32,
+    /// The reader was on screen in the last pass.
+    in_reader: bool,
+    pub pictures: Pictures,
+    zoom: i32,
+    keys: Option<Keys>,
+    toast: Option<String>,
+}
+
+impl App {
+    fn new() -> App {
+        let zoom = db::setting("ui_scale").and_then(|s| s.parse().ok());
+        App {
+            page: 0,
+            feeds: feeds::Page::new(),
+            library: library::Page::default(),
+            search: search::Page::default(),
+            settings: settings::Page::default(),
+            browse: None,
+            reader: None,
+            prefs: prefs::Prefs::load(),
+            reading: None,
+            runs: 0,
+            in_reader: false,
+            pictures: Pictures::default(),
+            zoom: zoom.filter(|z| ZOOMS.contains(z)).unwrap_or(100),
+            keys: None,
+            toast: None,
+        }
+    }
+
+    /// Says something at the bottom of the window.
+    pub fn say(&mut self, text: impl ToString) {
+        self.toast = Some(text.to_string());
+    }
+
+    fn go(&mut self, page: usize) {
+        self.page = page;
+        match page {
+            1 => self.library.load(),
+            3 => self.settings.load_account(),
+            _ => {}
+        }
+    }
+
+    /// Adds files to the library, and opens one that came alone.
+    pub fn add_files(&mut self, files: Vec<PathBuf>) {
+        self.go(1);
+        let alone = files.len() == 1;
+        for path in files {
+            action(
+                move || crate::library::import(&path).map_err(|e| (path, e)),
+                move |app, result| match result {
+                    Ok(id) => {
+                        app.library.load();
+                        if alone {
+                            app.open_book(id, None);
+                        }
+                    }
+                    Err((path, e)) => {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        app.say(format!("{name}: {e}"));
+                    }
+                },
+            );
+        }
+    }
+
+    fn set_zoom(&mut self, ui: &mut Ui, percent: i32) {
+        self.zoom = percent;
+        ui.set_zoom(percent as f32 / 100.0);
+        save("ui_scale", percent.to_string());
+    }
+
+    fn zoom_keys(&mut self, ui: &mut Ui) {
+        let at = ZOOMS.iter().position(|z| *z == self.zoom).unwrap_or(2);
+        let next = if ui.ctrl(Key::Char('=')) || ui.ctrl(Key::Char('+')) {
+            (at + 1).min(ZOOMS.len() - 1)
+        } else if ui.ctrl(Key::Char('-')) {
+            at.saturating_sub(1)
+        } else if ui.ctrl(Key::Char('0')) {
+            2
+        } else {
+            return;
+        };
+        if next != at {
+            self.set_zoom(ui, ZOOMS[next]);
+        }
+    }
+
+    fn pass(&mut self, ui: &mut Ui) {
+        self.zoom_keys(ui);
+        let (screen, reading) = (ui.id("screen"), self.reader.is_some());
+        if reading != std::mem::replace(&mut self.in_reader, reading) {
+            ui.slide(screen, if reading { 1 } else { -1 });
+        }
+        ui.moving(screen, ui.window(), |ui| match reading {
+            true => self.reader_pass(ui),
+            false => self.pages(ui),
+        });
+        self.browse_dialog(ui);
+        self.reading_sheet(ui);
+        if let Some(keys) = &self.keys
+            && shortcuts(ui, keys)
+        {
+            self.keys = None;
+        }
+        if let Some(text) = self.toast.take() {
+            ui.toast(text);
+        }
+    }
+
+    fn pages(&mut self, ui: &mut Ui) {
+        ui.fill(ui.window(), 0.0, BACK);
+        let mut r = ui.window();
+        r.cut_top(ui.insets[0]);
+        r.cut_right(ui.insets[1]);
+        r.cut_left(ui.insets[3]);
+        if ui.width >= 720.0 {
+            let mut rail = r.cut_left(80.0);
+            ui.fill(r.cut_left(BORDER), 0.0, LINE);
+            r.cut_bottom(ui.insets[2]);
+            rail.cut_top(8.0);
+            for (i, (icon, label)) in PAGES.iter().enumerate() {
+                let place = rail.cut_top(68.0);
+                self.destination(ui, i, place, *icon, label);
+            }
+        } else {
+            r.cut_bottom(ui.insets[2]);
+            let mut bar = r.cut_bottom(if ui.keyboard > 0.0 { 0.0 } else { 72.0 });
+            let width = bar.w / PAGES.len() as f32;
+            for (i, (icon, label)) in PAGES.iter().enumerate() {
+                let place = bar.cut_left(width);
+                self.destination(ui, i, place, *icon, label);
+            }
+        }
+        ui.clipped(r, |ui| match self.page {
+            0 => ui.scoped("feeds", |ui| self.feeds_page(ui, r)),
+            1 => ui.scoped("library", |ui| self.library_page(ui, r)),
+            2 => ui.scoped("search", |ui| self.search_page(ui, r)),
+            _ => ui.scoped("settings", |ui| self.settings_page(ui, r)),
+        });
+        self.page_keys(ui);
+    }
+
+    fn destination(&mut self, ui: &mut Ui, page: usize, r: Rect, icon: char, label: &str) {
+        let tap = ui.tap(ui.id(("page", page)), r);
+        let on = page == self.page;
+        let pill = rect(r.x + (r.w - 56.0) / 2.0, r.y + 6.0, 56.0, 32.0);
+        if on {
+            ui.say(r, "Selected");
+            ui.fill(pill, 16.0, ACCENT);
+        } else if tap.over || tap.down {
+            ui.fill(pill, 16.0, 0x1aeeeeee);
+        }
+        if tap.focused {
+            ui.border(pill, 16.0, if on { TEXT } else { ACCENT }, BORDER);
+        }
+        let color = if on { TEXT } else { DIM };
+        ui.icon(pill, icon, 24.0, color);
+        let below = rect(r.x, pill.bottom() + 4.0, r.w, 16.0);
+        ui.label_at(below, label, Style::new(12.0), color, Align::Center);
+        if tap.clicked {
+            self.go(page);
+            ui.again();
+        }
+    }
+
+    fn page_keys(&mut self, ui: &mut Ui) {
+        if ui.typing() {
+            // Escape leaves a search field, back to the page's shortcuts.
+            if ui.pressed(Key::Escape) {
+                ui.unfocus();
+            }
+            return;
+        }
+        for page in 0..PAGES.len() {
+            if ui.pressed(Key::Char((b'1' + page as u8) as char)) {
+                self.go(page);
+                ui.again();
+            }
+        }
+        if ui.pressed(Key::Char('/')) {
+            if self.page == 3 {
+                self.go(2);
+            }
+            let page = ["feeds", "library", "search"][self.page];
+            ui.scoped(page, |ui| ui.focus_on(ui.id("query")));
+        }
+        if ui.pressed(Key::Char('?')) {
+            let mut keys = vec![
+                ("1  2  3  4", "Feeds, Library, Search, Settings"),
+                ("/", "Search this page"),
+                ("Esc", "Leave the search field"),
+                ("Ctrl+=  Ctrl+-  Ctrl+0", "UI scale: larger, smaller, 100%"),
+            ];
+            match self.page {
+                0 => keys.extend(feeds::KEYS),
+                1 => keys.extend(library::KEYS),
+                _ => {}
+            }
+            self.keys = Some(keys);
+            ui.again();
+        }
+        match self.page {
+            0 => self.feeds_keys(ui),
+            1 => self.library_keys(ui),
+            _ => {}
+        }
+    }
+}
+
+/// The list of keys; true when it should close.
+fn shortcuts(ui: &mut Ui, keys: &Keys) -> bool {
+    let mut close = false;
+    let id = ui.id("shortcuts");
+    close |= ui.modal(id, 520.0, |ui, r| {
+        let mut c = Column::new(r);
+        c.y += ui.title(c.rest(), "Keyboard shortcuts") + 12.0;
+        for (key, what) in keys {
+            let mut row = c.rest();
+            let left = row.cut_left_of(170.0);
+            let a = ui.paragraph(left, key, Style::new(14.0).bold(), TEXT, 9);
+            let b = ui.paragraph(row, what, Style::new(14.0), DIM, 9);
+            c.y += a.max(b) + 8.0;
+        }
+        c.y += 8.0;
+        close |= ui.actions(c.take(40.0), &["Close"]).is_some();
+        c.height()
+    });
+    close
+}
+
+impl Rect {
+    /// Splits a strip of width `w` and some space off the left, whatever the
+    /// height is.
+    fn cut_left_of(&mut self, w: f32) -> Rect {
+        let w = w.min(self.w * 0.45);
+        let left = rect(self.x, self.y, w - 12.0, self.h);
+        self.x += w;
+        self.w -= w;
+        left
+    }
+}
+
+/// Runs `work` in the background, then `done` on the app.
+pub fn action<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&mut App, T) + Send + 'static,
+) {
+    jobs::run(Kind::Action, move || {
+        let result = work();
+        jobs::reply(move |app: &mut App| done(app, result));
+    });
+}
+
+/// The same for short writes to the database, which stay in order.
+pub fn write<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&mut App, T) + Send + 'static,
+) {
+    jobs::run(Kind::Write, move || {
+        let result = work();
+        jobs::reply(move |app: &mut App| done(app, result));
+    });
+}
+
+/// Stores a setting without waiting for whoever writes to the database.
+pub fn save(key: &str, value: impl Into<String>) {
+    let (key, value) = (key.to_string(), value.into());
+    write(
+        move || db::set_setting(&key, &value),
+        |app, result| {
+            if let Err(e) = result {
+                app.say(format!("Not saved: {e}"));
+            }
+        },
+    );
+}
+
+/// Year, month and day of a time, where the person is.
+fn date(time: i64) -> (i32, i32, i32) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Time {
+        fields: [i32; 9],
+        rest: [usize; 4],
+    }
+    unsafe extern "C" {
+        fn localtime_r(time: *const i64, result: *mut Time) -> *mut Time;
+    }
+    let mut t = Time::default();
+    unsafe { localtime_r(&time, &mut t) };
+    (t.fields[5] + 1900, t.fields[4] + 1, t.fields[3])
+}
+
+fn day(time: i64) -> String {
+    let (y, m, d) = date(time);
+    format!("{y}-{m:02}-{d:02}")
+}
+
+/// The interface and the app, for the platform's shell to drive.
+pub struct Shell {
+    pub ui: Ui,
+    pub app: App,
+    start: std::time::Instant,
+    /// The list of shapes and regions is older than what they show.
+    stale: bool,
+}
+
+impl Shell {
+    pub fn new(system: Box<dyn System>, data: &str, cache: &str) -> Result<Shell> {
+        db::init(data, cache)?;
+        let app = App::new();
+        let mut ui = Ui::new(system);
+        ui.square = db::setting("square").as_deref() == Some("1");
+        ui.set_zoom(app.zoom as f32 / 100.0);
+        let fonts = db::setting("fonts").unwrap_or_default();
+        ui.fonts.known = serde_json::from_str(&fonts).unwrap_or_default();
+        Ok(Shell {
+            ui,
+            app,
+            start: std::time::Instant::now(),
+            stale: true,
+        })
+    }
+
+    fn pass(&mut self) -> bool {
+        self.ui.begin();
+        self.app.pass(&mut self.ui);
+        self.ui.end()
+    }
+
+    /// Hands an event to the interface; true when it has to be painted again.
+    pub fn event(&mut self, event: Event) -> bool {
+        self.ui.now = self.start.elapsed().as_secs_f64();
+        if self.stale && !matches!(event, Event::Move(..) | Event::Wheel(..)) {
+            self.settle();
+        }
+        if self.ui.event(event) {
+            self.pass();
+            self.stale = true;
+        }
+        self.stale |= self.ui.is_stale();
+        self.stale
+    }
+
+    /// Does what a tap on a region does, for a screen reader.
+    pub fn activate(&mut self, id: Id) {
+        self.settle();
+        self.ui.activate(id);
+        self.pass();
+        self.stale = true;
+    }
+
+    /// Keeps what would be lost when the app ends or is put aside.
+    pub fn close(&mut self) {
+        if let Some(mut reader) = self.app.reader.take() {
+            reader.close(&self.app, &self.ui);
+            self.app.reader = Some(reader);
+        }
+    }
+
+    /// Whether what is at the top of the window is light (iOS draws there).
+    pub fn is_light(&self) -> bool {
+        let reader = self.app.reader.as_ref();
+        self.app.prefs.is_light() && reader.is_some_and(|r| !r.common.chrome)
+    }
+
+    /// Background work has news.
+    pub fn news(&mut self) {
+        for reply in jobs::replies() {
+            reply(&mut self.app);
+        }
+        self.stale = true;
+    }
+
+    /// The time asked for through [`Shell::next`] has come.
+    pub fn tick(&mut self) {
+        self.ui.now = self.start.elapsed().as_secs_f64();
+        if self.ui.tick() {
+            self.pass();
+        }
+        self.stale = true;
+    }
+
+    /// When to call [`Shell::tick`].
+    pub fn next(&self) -> Option<std::time::Instant> {
+        let at = self.ui.next()?.max(0.0);
+        Some(self.start + std::time::Duration::from_secs_f64(at))
+    }
+
+    /// Brings the list of shapes up to date.
+    pub fn settle(&mut self) {
+        self.ui.now = self.start.elapsed().as_secs_f64();
+        for _ in 0..5 {
+            if !self.pass() {
+                break;
+            }
+        }
+        self.stale = false;
+        self.app.pictures.trim();
+        if std::mem::take(&mut self.ui.fonts.learned) {
+            save("fonts", self.ui.fonts.remembered());
+        }
+    }
+}
