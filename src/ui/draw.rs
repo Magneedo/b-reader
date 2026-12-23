@@ -134,11 +134,31 @@ enum Shape {
 }
 
 #[derive(Clone)]
-struct Item {
+pub struct Item {
     area: Area,
     clip: Area,
     radius: f32,
     shape: Shape,
+}
+
+impl Item {
+    /// The same elsewhere, as far as `view` shows it.
+    fn moved(&self, (x, y): (i32, i32), view: &Area) -> Item {
+        let place = |a: &Area| Area {
+            x0: a.x0 + x,
+            y0: a.y0 + y,
+            x1: a.x1 + x,
+            y1: a.y1 + y,
+        };
+        let mut item = self.clone();
+        item.area = place(&self.area);
+        item.clip = place(&self.clip).common(view);
+        if let Shape::Word(_, _, _, left, base) = &mut item.shape {
+            *left += x as f32;
+            *base += y as f32;
+        }
+        item
+    }
 }
 
 impl PartialEq for Item {
@@ -165,6 +185,9 @@ pub struct Canvas {
     pub height: i32,
     items: Vec<Item>,
     shown: Vec<Item>,
+    /// Which of them belong together: a name, the first and the last.
+    groups: Vec<(u64, usize, usize)>,
+    shown_groups: Vec<(u64, usize, usize)>,
     /// What the last frames painted, newest first.
     painted: [Area; 3],
     stale: bool,
@@ -180,6 +203,48 @@ impl Canvas {
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.groups.clear();
+    }
+
+    /// How many shapes there are so far.
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Makes the shapes from `start` on a group.
+    pub fn group(&mut self, id: u64, start: usize) {
+        self.groups.push((id, start, self.items.len()));
+    }
+
+    /// What the window shows of a group.
+    pub fn shown(&self, id: u64) -> Vec<Item> {
+        let group = self.shown_groups.iter().find(|g| g.0 == id);
+        group.map_or(vec![], |g| self.shown[g.1..g.2].to_vec())
+    }
+
+    /// Moves the shapes from `start` on by `left` (1 to 0) of the way `from`
+    /// somewhere, and has `old` go ahead of them. Returns them as they were.
+    pub fn slide(
+        &mut self,
+        start: usize,
+        from: (f32, f32),
+        left: f32,
+        old: &[Item],
+        view: Rect,
+    ) -> Vec<Item> {
+        // The groups among them are no longer what they were.
+        self.groups.retain(|g| g.2 <= start);
+        let way = self.area(rect(0.0, 0.0, from.0, from.1));
+        let view = self.area(view).common(&self.whole());
+        let part = |v: i32| (v as f32 * left).round() as i32;
+        let by = (part(way.x1), part(way.y1));
+        let still = self.items.split_off(start);
+        let new = still.iter().map(|i| i.moved(by, &view));
+        let ahead = (by.0 - way.x1, by.1 - way.y1);
+        let old = old.iter().map(|i| i.moved(ahead, &view));
+        let seen = |i: &Item| !i.area.common(&i.clip).is_empty();
+        self.items.extend(new.chain(old).filter(seen));
+        still
     }
 
     /// Has the next frame painted in full.
@@ -246,7 +311,7 @@ impl Canvas {
     }
 
     /// The part that differs from what is shown.
-    pub fn changed(&self) -> Area {
+    pub fn changed(&mut self) -> Area {
         if self.stale {
             return self.whole();
         }
@@ -257,6 +322,10 @@ impl Canvas {
             for (a, b) in new.iter().zip(old).filter(|(a, b)| a != b) {
                 add(a);
                 add(b);
+            }
+            if area.is_empty() {
+                // It looks the same, but may be made of other groups.
+                self.shown_groups.clone_from(&self.groups);
             }
             return area;
         }
@@ -334,6 +403,7 @@ impl Canvas {
             false => bands.for_each(band),
         }
         std::mem::swap(&mut self.items, &mut self.shown);
+        std::mem::swap(&mut self.groups, &mut self.shown_groups);
         self.stale = false;
         region
     }

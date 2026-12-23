@@ -51,11 +51,19 @@ fn complete(typed: &str) -> String {
 
 /// The sign-in for `url`, only when it is on the catalog's own server.
 fn authorization(url: &str) -> Option<String> {
-    let own = address::origin(&complete(&db::setting("opds_url")?))?;
-    let user = db::setting("opds_user").filter(|u| !u.is_empty())?;
-    let password = db::setting("opds_password")?;
-    let token = base64(format!("{user}:{password}").as_bytes());
-    (address::origin(url)? == own).then(|| format!("Basic {token}"))
+    // Read one snapshot even if Settings changes accounts during a download.
+    let (server, user, password): (String, String, String) = db::view().query_row(
+        "SELECT url.value, user.value, password.value FROM settings url, settings user, settings password
+         WHERE url.key='opds_url' AND user.key='opds_user' AND password.key='opds_password'",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).ok()?;
+    if user.is_empty() || address::origin(url)? != address::origin(&complete(&server))? {
+        return None;
+    }
+    Some(format!(
+        "Basic {}",
+        base64(format!("{user}:{password}").as_bytes())
+    ))
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -74,7 +82,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// Catalog pages and pictures use the same origin-scoped sign-in as downloads.
-pub fn get(url: &str) -> Result<Vec<u8>> {
+pub fn get(url: &str) -> Result<(net::Answer, Vec<u8>)> {
     let sign_in = authorization(url);
     let headers: Vec<_> = sign_in.iter().map(|a| ("Authorization", &**a)).collect();
     let request = Request {
@@ -84,7 +92,7 @@ pub fn get(url: &str) -> Result<Vec<u8>> {
         follow: true,
         ..Default::default()
     };
-    Ok(net::fetch(&request)?.1)
+    net::fetch(&request)
 }
 
 struct Entry {
@@ -100,7 +108,7 @@ struct Entry {
 
 /// One catalog feed: its books and the feeds it leads to.
 fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
-    let doc = &dom::parse_xml(text);
+    let doc = &dom::complete_xml(text).context("incomplete catalog page")?;
     let root = doc.child(0, "feed").context("not an OPDS catalog")?;
     let named = |top: u32, name: &'static str| {
         let children = doc.children(top);
@@ -192,13 +200,31 @@ static SYNC: Mutex<()> = Mutex::new(());
 /// Walks the catalog from its root and mirrors every book into the table.
 /// Returns the number of books.
 pub fn sync() -> Result<usize> {
+    save_and_sync(&[])
+}
+
+pub fn save_and_sync(settings: &[(&str, String)]) -> Result<usize> {
     let _sync = SYNC.lock().unwrap_or_else(|e| e.into_inner());
+    if !settings.is_empty() {
+        let mut db = db();
+        let tx = db.transaction()?;
+        for (key, value) in settings {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                [*key, value],
+            )?;
+        }
+        tx.commit()?;
+    }
     let root = db::setting("opds_url")
         .filter(|u| !u.trim().is_empty())
         .context("no book server set")?;
     let root = complete(&root);
     // People type the site's address; the catalog is usually at /opds.
-    let read = |url: &str| parse(url, &crate::book::decode(&get(url)?));
+    let read = |url: &str| {
+        let (answer, body) = get(url)?;
+        parse(&answer.url, &crate::book::decode(&body))
+    };
     let (root, first) = match read(&root) {
         Ok(page) => (root, page),
         Err(e) => {
@@ -438,6 +464,15 @@ pub fn progress(id: i64) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_catalog_cannot_prune_books() {
+        let url = "https://example.org/opds";
+        for xml in ["<feed>", "<feed><entry></feed>", "<feed></feed"] {
+            assert!(parse(url, xml).is_err());
+        }
+        assert!(parse(url, "<atom:feed></atom:feed>").is_ok());
+    }
 
     #[test]
     fn parses_calibre_web() {

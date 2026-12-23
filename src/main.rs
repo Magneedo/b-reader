@@ -1,5 +1,8 @@
 //! The window on Linux: Wayland or X11, painted by the program itself.
 
+mod dbus;
+mod speak;
+
 use std::io::{Read, Write};
 use std::num::NonZeroU32;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -14,6 +17,7 @@ use breader::app::{NAME, Shell};
 use breader::ui::{Cursor, Event, Key, Mods, System};
 use breader::{db, jobs};
 use softbuffer::Surface;
+use speak::{Voice, Wish};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
@@ -33,6 +37,7 @@ enum News {
     Replies,
     /// A later start hands its files over.
     Files(Vec<PathBuf>),
+    Wish(Wish),
 }
 
 enum Clipboard {
@@ -104,6 +109,7 @@ struct Open {
     cursor: Cursor,
     writing: bool,
     rest: Rest,
+    voice: Voice,
 }
 
 /// The window has two buffers and needs the second only while it changes.
@@ -186,6 +192,10 @@ impl Program {
             cursor: Cursor::Arrow,
             writing: false,
             rest: Rest::New,
+            voice: Voice::start({
+                let proxy = self.proxy.clone();
+                move |wish| drop(proxy.send_event(News::Wish(wish)))
+            }),
         })
     }
 }
@@ -249,6 +259,12 @@ impl Open {
         );
         self.shell.settle();
         self.show_cursor();
+        // Not before everything has come to rest.
+        let soon = Instant::now() + Duration::from_millis(50);
+        if self.shell.ui.listen && self.shell.next().is_none_or(|t| t > soon) {
+            let origin = self.window.inner_position().unwrap_or_default();
+            self.voice.show(&self.shell.ui, (origin.x, origin.y));
+        }
         let ui = &mut self.shell.ui;
         let changed = !ui.canvas.changed().is_empty();
         if !changed && self.rest != Rest::Quiet {
@@ -338,6 +354,7 @@ impl Open {
                 self.size = size;
                 self.window.request_redraw();
             }
+            WindowEvent::Focused(on) => self.voice.active(on),
             WindowEvent::ScaleFactorChanged { .. } => self.window.request_redraw(),
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
@@ -433,12 +450,22 @@ impl ApplicationHandler<News> for Program {
             News::Replies => open.shell.news(),
             News::Files(files) => {
                 if !files.is_empty() {
+                    open.shell.close();
                     open.shell.app.add_files(files);
                     open.shell.news();
                 }
                 open.window.focus_window();
                 let look = Some(UserAttentionType::Informational);
                 open.window.request_user_attention(look);
+            }
+            News::Wish(Wish::Listen(on)) => {
+                open.shell.ui.listen = on;
+                open.shell.news();
+            }
+            News::Wish(Wish::Press(id)) => open.shell.activate(id),
+            News::Wish(Wish::Focus(id)) => {
+                open.shell.ui.focus_on(id);
+                open.shell.news();
             }
         }
         open.window.request_redraw();

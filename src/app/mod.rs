@@ -119,6 +119,8 @@ pub struct App {
     reading: Option<prefs::Sheet>,
     /// Counts articles opened, to tell a late answer from the one awaited.
     runs: u32,
+    /// The reader was on screen in the last pass.
+    in_reader: bool,
     pub pictures: Pictures,
     zoom: i32,
     keys: Option<Keys>,
@@ -131,7 +133,7 @@ impl App {
         App {
             page: 0,
             feeds: feeds::Page::new(),
-            library: library::Page::new(),
+            library: library::Page::default(),
             search: search::Page::default(),
             settings: settings::Page::default(),
             browse: None,
@@ -139,6 +141,7 @@ impl App {
             prefs: prefs::Prefs::load(),
             reading: None,
             runs: 0,
+            in_reader: false,
             pictures: Pictures::default(),
             zoom: zoom.filter(|z| ZOOMS.contains(z)).unwrap_or(100),
             keys: None,
@@ -207,11 +210,14 @@ impl App {
 
     fn pass(&mut self, ui: &mut Ui) {
         self.zoom_keys(ui);
-        if self.reader.is_some() {
-            self.reader_pass(ui);
-        } else {
-            self.pages(ui);
+        let (screen, reading) = (ui.id("screen"), self.reader.is_some());
+        if reading != std::mem::replace(&mut self.in_reader, reading) {
+            ui.slide(screen, if reading { 1 } else { -1 });
         }
+        ui.moving(screen, ui.window(), |ui| match reading {
+            true => self.reader_pass(ui),
+            false => self.pages(ui),
+        });
         self.browse_dialog(ui);
         self.reading_sheet(ui);
         if let Some(keys) = &self.keys
@@ -262,6 +268,7 @@ impl App {
         let on = page == self.page;
         let pill = rect(r.x + (r.w - 56.0) / 2.0, r.y + 6.0, 56.0, 32.0);
         if on {
+            ui.say(r, "Selected");
             ui.fill(pill, 16.0, ACCENT);
         } else if tap.over || tap.down {
             ui.fill(pill, 16.0, 0x1aeeeeee);

@@ -72,6 +72,8 @@ typedef struct {
     /// The font itself when it has no file.
     const uint8_t *data;
     size_t length;
+    /// No other font ever has the same.
+    uint64_t key;
     /// A variable font's weight (0 for none) and optical size.
     float weight, optical;
     float size, shift;

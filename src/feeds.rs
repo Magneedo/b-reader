@@ -89,6 +89,9 @@ pub enum Show {
 /// What the API's refusals mean to the person signing in or syncing.
 fn api_error(e: anyhow::Error, refused: &str) -> anyhow::Error {
     match e.downcast_ref::<net::Refused>() {
+        Some(net::Refused(300..=399)) => {
+            anyhow::anyhow!("the server redirected the request; enter the final FreshRSS address")
+        }
         Some(net::Refused(401 | 403)) => anyhow::anyhow!("{refused}"),
         Some(net::Refused(503)) => anyhow::anyhow!(
             "the server's API is turned off; in FreshRSS, turn on Administration → Authentication → Allow API access"
@@ -122,7 +125,8 @@ pub fn login(url: &str, user: &str, password: &str) -> Result<()> {
         url: &format!("{base}/accounts/ClientLogin"),
         form: Some(net::pairs([("Email", user), ("Passwd", password)])),
         limit: 1 << 20,
-        follow: true,
+        // A 307 or 308 can resend the password to a different server.
+        follow: false,
         ..Default::default()
     };
     let (_, body) =
@@ -166,6 +170,7 @@ fn logout_locked() -> Result<()> {
     )?;
     tx.execute_batch(
         "DELETE FROM settings WHERE key IN ('feeds_url', 'feeds_user', 'feeds_auth', 'feeds_synced');
+         DELETE FROM settings WHERE key GLOB 'fulltext:*';
          DELETE FROM search_rows WHERE doc LIKE 'a%';
          DELETE FROM feeds; DELETE FROM articles; DELETE FROM actions;",
     )?;
@@ -185,9 +190,9 @@ fn call(path: &str, query: &[(&str, &str)], form: Option<String>) -> Result<Vec<
     let request = Request {
         url: &url,
         headers: &[("Authorization", &format!("GoogleLogin auth={auth}"))],
+        follow: form.is_none(),
         form,
         limit: 256 << 20,
-        follow: true,
         ..Default::default()
     };
     match net::fetch(&request) {

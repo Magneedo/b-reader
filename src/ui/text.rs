@@ -17,6 +17,8 @@ pub const MONO: u8 = 2;
 /// The typeface picked for reading, when it is none of the above.
 pub const CHOSEN: u8 = 3;
 const ICONS: u8 = 4;
+/// The first of the families that a book brings along.
+pub const OWN: u8 = 5;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Style {
@@ -65,6 +67,9 @@ pub struct Run {
     pub underline: bool,
     pub strike: bool,
     pub back: u32,
+    /// Room for a box in place of the text: its width, and its height above
+    /// and below the baseline.
+    pub room: Option<[f32; 3]>,
 }
 
 impl Run {
@@ -77,6 +82,7 @@ impl Run {
             underline: false,
             strike: false,
             back: 0,
+            room: None,
         }
     }
 }
@@ -139,7 +145,7 @@ pub struct Word {
     /// Byte offset and left edge (right edge in right-to-left words).
     edges: Vec<(u32, f32)>,
     pub width: f32,
-    right_to_left: bool,
+    pub right_to_left: bool,
 }
 
 /// A glyph drawn at one size: coverage, or colors for an emoji.
@@ -196,6 +202,7 @@ pub struct Layout {
 pub enum Align {
     Left,
     Center,
+    Right,
     Justify,
 }
 
@@ -224,7 +231,7 @@ impl Shape {
 pub struct Fonts {
     faces: Vec<Face>,
     /// By family, weight and slant; None until first used.
-    chosen: [Option<u16>; 20],
+    chosen: Vec<Option<u16>>,
     fallback: HashMap<char, Option<u16>>,
     emoji: Option<Option<u16>>,
     /// Files found before, by "family/bold/italic" or a character. Asking the
@@ -367,6 +374,30 @@ impl Fonts {
         Some(self.faces.len() as u16 - 1)
     }
 
+    /// Adds a font of a book; its family can then be asked for in all looks.
+    pub fn install(&mut self, family: u8, bold: bool, italic: bool, data: &'static [u8]) -> bool {
+        let Some(face) = self.add("", data, 0, bold, italic) else {
+            return false;
+        };
+        // It is what the book says it is.
+        let own = &mut self.faces[face as usize];
+        (own.embolden, own.slant) = (false, false);
+        let look = Style {
+            bold,
+            italic,
+            family,
+            size: 0.0,
+        };
+        *self.slot(look) = Some(face);
+        true
+    }
+
+    fn slot(&mut self, style: Style) -> &mut Option<u16> {
+        let i = style.face();
+        self.chosen.resize(self.chosen.len().max(i + 4), None);
+        &mut self.chosen[i]
+    }
+
     fn locate(&mut self, key: String, find: impl FnOnce() -> Option<Found>) -> Option<Found> {
         if let Some(found) = self.known.get(&key)
             && std::path::Path::new(&found.0).exists()
@@ -381,12 +412,19 @@ impl Fonts {
 
     /// The font of a style. Without any font there is nothing to show at all.
     fn face(&mut self, style: Style) -> u16 {
-        if let Some(face) = self.chosen[style.face()] {
+        if let Some(face) = *self.slot(style) {
             return face;
         }
         let (bold, italic) = (style.bold, style.italic);
         let face = if style.family == ICONS {
             self.add("", ICON_FONT, 0, false, false)
+        } else if style.family >= OWN {
+            // One of the looks the book has, changed to this one.
+            let all = &self.chosen[style.family as usize * 4..][..4];
+            let near = [bold as usize * 2, italic as usize, 0, 1, 2, 3];
+            let data = near.iter().find_map(|i| all[*i]);
+            let data = data.map_or(ICON_FONT, |face| self.faces[face as usize].data);
+            self.add("", data, 0, bold, italic)
         } else {
             let family = match style.family {
                 SERIF => "serif".to_string(),
@@ -400,7 +438,7 @@ impl Fonts {
         };
         let face = face.or_else(|| self.add("", ICON_FONT, 0, false, false));
         let face = face.expect("the built-in font");
-        self.chosen[style.face()] = Some(face);
+        *self.slot(style) = Some(face);
         face
     }
 
@@ -408,7 +446,8 @@ impl Fonts {
     pub fn choose(&mut self, family: &str) {
         if self.family != family {
             self.family = family.to_string();
-            self.chosen[CHOSEN as usize * 4..][..4].fill(None);
+            let chosen = self.chosen.iter_mut().skip(CHOSEN as usize * 4);
+            chosen.take(4).for_each(|face| *face = None);
             self.words
                 .retain(|key, _| (key >> 32) as usize / 4 != CHOSEN as usize);
         }
@@ -750,10 +789,19 @@ impl Fonts {
                 to += c.len_utf8();
             }
             let backwards = base % 2 == 1;
-            let word = self.word(look.style, &text[at..word_end], backwards);
+            let word = match look.room {
+                Some([width, ..]) => Arc::new(Word {
+                    glyphs: vec![],
+                    edges: vec![(0, 0.0)],
+                    width,
+                    right_to_left: backwards,
+                }),
+                None => self.word(look.style, &text[at..word_end], backwards),
+            };
             // No break inside a word that goes on in another style.
             let glued = line.pieces.last().is_some_and(|p| {
                 p.end == p.to
+                    && look.room.or(runs[p.run as usize].room).is_none()
                     && !hyphenated(text, p)
                     && !text[..at].ends_with(['-', '–', '—', '/'])
                     && !is_wide(text[at..].chars().next().unwrap_or(' '))
@@ -872,10 +920,14 @@ impl Fonts {
     /// Height and baseline of a line: the tallest of its styles.
     fn measure(&mut self, line: &mut Line, runs: &[Run], empty: Option<Style>, line_height: f32) {
         let (mut above, mut below) = (0f32, 0f32);
-        let styles = line.pieces.iter().map(|p| runs[p.run as usize].style);
+        let looks = line.pieces.iter().map(|p| &runs[p.run as usize]);
+        for [_, up, down] in looks.clone().filter_map(|r| r.room) {
+            (above, below) = (above.max(up), below.max(down));
+        }
+        let styles = looks.filter(|r| r.room.is_none()).map(|r| r.style);
         let mut styles: Vec<Style> = styles.collect();
         styles.dedup();
-        if styles.is_empty() {
+        if line.pieces.is_empty() {
             styles.extend(empty);
         }
         for style in styles {
@@ -977,6 +1029,7 @@ fn arrange(line: &mut Line, shape: Shape, mixed: bool) {
     }
     let mut x = match shape.align {
         Align::Center => extra.max(0.0) / 2.0,
+        Align::Right => extra.max(0.0),
         _ if to_right && stretch == 0.0 => extra.max(0.0),
         _ => 0.0,
     };

@@ -11,6 +11,7 @@ mod curl;
 pub mod db;
 pub mod dom;
 pub mod feeds;
+mod fixed;
 pub mod image;
 #[cfg(target_os = "ios")]
 mod ios;

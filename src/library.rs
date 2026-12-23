@@ -206,7 +206,7 @@ pub fn cover(id: i64) -> Result<Vec<u8>> {
     if url.is_empty() {
         bail!("no cover");
     }
-    let bytes = crate::opds::get(&url)?;
+    let (_, bytes) = crate::opds::get(&url)?;
     std::fs::write(&path, &bytes)?;
     Ok(bytes)
 }
@@ -267,7 +267,8 @@ pub fn set_position(id: i64, position: &Value, progress: f64) -> Result<()> {
 pub enum Engine {
     Flow(Arc<Book>),
     Comic(Arc<Comic>),
-    Pages(pages::Doc),
+    /// Pages of a set size; an EPUB comes with its outline.
+    Pages(pages::Doc, Option<Arc<Book>>),
 }
 
 pub struct Opened {
@@ -293,16 +294,20 @@ pub fn open(id: i64) -> Result<Opened> {
     let engine = if is_comic(&path) {
         Engine::Comic(Arc::new(comic::open(&path)?))
     } else if book::is_flow(&book::extension(&path)) {
-        Engine::Flow(match outline(id, &path) {
+        let book = match outline(id, &path) {
             Some(book) => Arc::new(book),
             None => {
                 let book = Arc::new(book::load(&path)?.0);
                 remember(id, &path, book.clone());
                 book
             }
-        })
+        };
+        match book.outline.fixed {
+            true => Engine::Pages(pages::open_fixed(book.clone())?, Some(book)),
+            false => Engine::Flow(book),
+        }
     } else {
-        Engine::Pages(pages::open(&path)?)
+        Engine::Pages(pages::open(&path)?, None)
     };
     jobs::run(jobs::Kind::Action, move || {
         let sql = "UPDATE books SET opened = ? WHERE id = ?";
@@ -324,12 +329,12 @@ pub fn open(id: i64) -> Result<Opened> {
 fn stamp(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH);
-    Some(format!("{}-{}-1", meta.len(), time.ok()?.as_nanos()))
+    Some(format!("{}-{}-2", meta.len(), time.ok()?.as_nanos()))
 }
 
 /// The EPUB by its kept outline, when the file has not changed since.
 fn outline(id: i64, path: &Path) -> Option<Book> {
-    let sql = "SELECT data FROM outlines WHERE book = ? AND stamp = ?";
+    let sql = "SELECT data FROM outlines WHERE book = ? AND stamp = ? AND data != ''";
     let data: String = view()
         .prepare_cached(sql)
         .ok()?
@@ -341,27 +346,49 @@ fn outline(id: i64, path: &Path) -> Option<Book> {
 /// In the background: makes a book's text searchable from the library, once,
 /// and keeps an EPUB's outline for the next opening.
 fn remember(id: i64, path: &Path, book: Arc<Book>) {
-    let stamp = stamp(path);
+    let path = path.to_path_buf();
+    let version = stamp(&path);
     jobs::run(jobs::Kind::Action, move || {
         let _ = (|| -> Result<()> {
+            if let Some(version) = &version
+                && view()
+                    .prepare_cached("SELECT 1 FROM outlines WHERE book = ? AND stamp = ?")?
+                    .exists(params![id, version])?
+            {
+                return Ok(());
+            }
             let doc = format!("b{id}");
-            let texts: Vec<String> = (0..book.outline.lens.len())
-                .filter_map(|i| Some(book.chapter(i)?.text()))
-                .collect();
+            let texts = (0..book.outline.lens.len())
+                .map(|i| book.chapter(i).map(|c| c.text()))
+                .collect::<Option<Vec<_>>>()
+                .context("missing chapter")?;
             let mut db = db();
             let tx = db.transaction()?;
-            let title: String =
-                tx.query_row("SELECT title FROM books WHERE id = ?", [id], |r| r.get(0))?;
-            let indexed = "SELECT 1 FROM search_rows WHERE doc = ? AND part != ''";
-            if !tx.prepare(indexed)?.exists([&doc])? {
-                for (i, text) in texts.iter().enumerate() {
-                    db::index(&tx, &doc, &(i + 1).to_string(), &title, text.trim_end())?;
-                }
+            if stamp(&path) != version {
+                return Ok(());
             }
-            if let Some(stamp) = stamp.filter(|_| book.is_epub()) {
+            let title: String = tx.query_row(
+                "SELECT title FROM books WHERE id = ? AND path = ?",
+                params![id, db::to_stored(&path)],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "DELETE FROM search_rows WHERE doc = ? AND part != ''",
+                [&doc],
+            )?;
+            for (i, text) in texts.iter().enumerate() {
+                db::index(&tx, &doc, &(i + 1).to_string(), &title, text.trim_end())?;
+            }
+            if let Some(version) = version {
+                // Other formats need only the file stamp to skip re-indexing.
+                let data = if book.is_epub() {
+                    serde_json::to_string(&book.outline)?
+                } else {
+                    String::new()
+                };
                 tx.execute(
                     "INSERT OR REPLACE INTO outlines VALUES (?, ?, ?)",
-                    params![id, stamp, serde_json::to_string(&book.outline)?],
+                    params![id, version, data],
                 )?;
             }
             Ok(tx.commit()?)
@@ -535,14 +562,25 @@ pub fn export(dir: &Path) -> Result<usize> {
         }
         let path = dir.join(format!("{} - B-Reader {owner}-{doc}.md", name.trim()));
         managed.insert(path.clone());
-        let old = std::fs::read_to_string(&path).ok();
+        let old = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
         if old.as_ref().is_some_and(|text| !text.starts_with(&marker)) {
             bail!("export would replace an existing note: {}", path.display());
         }
         if old.as_deref() != Some(&out) {
-            let part = path.with_extension("part");
-            std::fs::write(&part, out)?;
-            std::fs::rename(part, &path)?;
+            use std::io::Write;
+            let part = path.with_extension(format!("{}.part", std::process::id()));
+            let mut file = std::fs::File::create_new(&part)?;
+            if let Err(e) = file
+                .write_all(out.as_bytes())
+                .and_then(|_| std::fs::rename(&part, &path))
+            {
+                let _ = std::fs::remove_file(part);
+                return Err(e.into());
+            }
         }
         written += 1;
     }
@@ -551,17 +589,25 @@ pub fn export(dir: &Path) -> Result<usize> {
         let entry = entry?;
         if managed.contains(&entry.path())
             || !entry.file_type()?.is_file()
+            || entry.path().extension().is_none_or(|ext| ext != "md")
             || !entry
                 .file_name()
                 .to_string_lossy()
-                .contains(&format!("B-Reader {owner}-"))
+                .contains(&format!(" - B-Reader {owner}-"))
         {
             continue;
         }
         use std::io::BufRead;
         let mut first = String::new();
         std::io::BufReader::new(std::fs::File::open(entry.path())?).read_line(&mut first)?;
-        if first.starts_with(&prefix) {
+        if let Some(doc) = first
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix(" -->\n"))
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(&format!(" - B-Reader {owner}-{doc}.md"))
+        {
             std::fs::remove_file(entry.path())?;
         }
     }

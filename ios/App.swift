@@ -63,6 +63,9 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
 func receive(_ urls: [URL]) {
   let files = FileManager.default
   let own = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+  // The system's own copies are not needed any more once they are taken in.
+  let inbox = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("Inbox").resolvingSymlinksInPath().path
   var paths: [String] = []
   for url in urls where url.isFileURL {
     let scoped = url.startAccessingSecurityScopedResource()
@@ -74,11 +77,12 @@ func receive(_ urls: [URL]) {
       try files.createDirectory(at: folder, withIntermediateDirectories: true)
       try files.copyItem(at: url, to: copy)
       paths.append(copy.path)
+      if url.deletingLastPathComponent().resolvingSymlinksInPath().path == inbox {
+        try? files.removeItem(at: url)
+      }
     } catch {
       try? files.removeItem(at: folder)
     }
-    // The system's own copy is not needed any more.
-    if url.path.contains("Inbox/") { try? files.removeItem(at: url) }
   }
   guard !paths.isEmpty else { return }
   br_open(paths.joined(separator: "\n"))

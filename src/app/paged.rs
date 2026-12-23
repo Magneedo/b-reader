@@ -1,4 +1,4 @@
-//! Reads PDFs, XPS and comics: pages of a fixed shape, one at a time, two
+//! Reads PDFs, XPS, fixed-layout EPUBs and comics: pages of a fixed shape, one at a time, two
 //! side by side or below each other.
 
 use std::collections::HashMap;
@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::feeds::dialog_id;
 use super::reader::{Act, Answers, Common, Do, Sheet, View, color_of, number, open_list};
 use super::*;
+use crate::book::Book;
 use crate::comic::Comic;
 use crate::image::{self, Fit};
 use crate::library::Mark;
@@ -147,13 +148,30 @@ impl Paged {
         }
     }
 
-    pub fn pages(doc: Doc, place: &Value, path: PathBuf) -> Paged {
+    /// An EPUB whose files are pages. Places in its text count them as
+    /// chapters.
+    pub fn book(doc: Doc, place: &Value, book: &Book) -> Paged {
+        let mut paged = Paged::doc(doc, place);
+        if place["p"].is_null() {
+            paged.page = number(place, "c").min(paged.count - 1);
+        }
+        let right_to_left = place["rtl"].as_bool();
+        paged.right_to_left = right_to_left.unwrap_or(book.outline.right_to_left);
+        paged
+    }
+
+    fn doc(doc: Doc, place: &Value) -> Paged {
         let (count, first) = (doc.pages, doc.first);
         let mut paged = Paged::new(Source::Pages(doc), count, place);
         paged.sizes[0] = Some(first);
         // The pages around the one being read, then all others.
         paged.find_sizes(paged.page.saturating_sub(8), 24, false);
         paged.find_sizes(0, 256, true);
+        paged
+    }
+
+    pub fn pages(doc: Doc, place: &Value, path: PathBuf) -> Paged {
+        let paged = Paged::doc(doc, place);
         let run = paged.run;
         action(
             move || pages::outline(&path).unwrap_or_default(),
@@ -377,6 +395,9 @@ impl Paged {
         if let Some(next) = next {
             self.go(ui, common, next);
             self.end = step < 0;
+            let side = if self.right_to_left { -step } else { step };
+            let page = ui.id("page");
+            ui.slide(page, side);
         }
     }
 
@@ -896,11 +917,15 @@ impl Paged {
         wanted.splice(0..0, first);
         self.render(app, ui, &wanted);
 
-        ui.clipped(view, |ui| {
+        let page = ui.id("page");
+        ui.moving(page, view, |ui| {
             for (page, r) in &on {
                 self.draw_page(app, ui, common, *page, *r);
             }
         });
+        // Where they are seen, while they are on their way.
+        let by = ui.shifted(page).0;
+        on.iter_mut().for_each(|(_, r)| r.x += by);
         if tap.clicked {
             self.tap(app, ui, common, &on);
         }
@@ -1037,9 +1062,12 @@ impl Paged {
         if let Some((_, _, area)) = self.region.filter(|a| a.0 == page) {
             cover(&area, ACCENT, 0.45);
         }
-        if ui.listen
-            && let Some((lines, _)) = self.text(page)
-        {
+        if ui.listen {
+            let text = self.text(page);
+            let lines = text.map_or(&[][..], |t| &t.0);
+            if lines.is_empty() && (text.is_some() || !matches!(self.source, Source::Pages(_))) {
+                ui.say(r, &format!("Page {}", page + 1));
+            }
             for line in lines {
                 let [left, top, right, bottom] = line.rect;
                 let place = rect(

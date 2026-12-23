@@ -5,7 +5,7 @@
 
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ScopedJoinHandle;
 
 use anyhow::{Context, Result, bail};
@@ -14,10 +14,11 @@ use mupdf::{
     Page, Pixmap, TextPageFlags,
 };
 
-use crate::book::Toc;
-use crate::ui::{Picture, find_font};
+use crate::book::{Book, Toc};
+use crate::fixed::Fixed;
+use crate::ui::{Fonts, Picture, find_font};
 
-type Docs = Vec<Option<Document>>;
+type Docs = Vec<Option<Box<dyn Paper>>>;
 type Job = Box<dyn FnOnce(&mut Docs) + Send>;
 
 /// Left, top, right, bottom in points.
@@ -49,6 +50,16 @@ pub struct Link {
     pub rect: Rect,
     pub page: Option<usize>,
     pub url: String,
+}
+
+/// A file open on the page thread.
+pub trait Paper {
+    fn size(&mut self, page: usize) -> Result<[f32; 2]>;
+    fn draw(&mut self, page: usize, look: Look) -> Result<Picture>;
+    /// The page's text lines, for selection, and its links.
+    fn text(&mut self, page: usize) -> Result<(Vec<Line>, Vec<Link>)>;
+    /// Where `q` occurs on the pages from `from` to before `to`.
+    fn search(&mut self, q: &str, from: usize, to: usize) -> Result<Vec<(usize, Rect)>>;
 }
 
 /// Finds the Chinese, Japanese and Korean fonts that PDFs name without
@@ -118,11 +129,6 @@ fn load(path: &Path) -> Result<Document> {
     Ok(doc)
 }
 
-fn size(doc: &Document, page: usize) -> Result<[f32; 2]> {
-    let b = doc.load_page(page as i32)?.bounds()?;
-    Ok([b.x1 - b.x0, b.y1 - b.y0])
-}
-
 /// Outlines deeper than this are left out: the wrapper converts them
 /// recursively, and a hostile file nests thousands of levels.
 const MAX_OUTLINE_DEPTH: usize = 64;
@@ -175,16 +181,37 @@ fn flatten(outline: &[Outline], depth: usize, out: &mut Vec<Toc>) {
 
 pub fn open(path: &Path) -> Result<Doc> {
     let path = path.to_path_buf();
-    engine(move |docs| {
+    keep(move || {
         let doc = load(&path)?;
-        let pages = doc.page_count()? as usize;
+        Ok((doc.page_count()? as usize, Box::new(doc)))
+    })
+}
+
+/// Opens a book whose files are its pages.
+pub fn open_fixed(book: Arc<Book>) -> Result<Doc> {
+    let pages = book.outline.files.len();
+    let mut fonts = Fonts::default();
+    let known = crate::db::setting("fonts").unwrap_or_default();
+    fonts.known = serde_json::from_str(&known).unwrap_or_default();
+    keep(move || Ok((pages, Box::new(Fixed::new(book, fonts)))))
+}
+
+/// Opens a file on the page thread and gives it a place there.
+fn keep(open: impl FnOnce() -> Result<(usize, Box<dyn Paper>)> + Send + 'static) -> Result<Doc> {
+    engine(move |docs| {
+        let (pages, mut doc) = open()?;
         if pages == 0 {
             bail!("the document has no pages");
         }
-        let first = size(&doc, 0)?;
-        docs.push(Some(doc));
+        let first = doc.size(0)?;
+        let handle = docs.iter().position(Option::is_none).unwrap_or(docs.len());
+        if handle == docs.len() {
+            docs.push(Some(doc));
+        } else {
+            docs[handle] = Some(doc);
+        }
         Ok(Doc {
-            handle: docs.len() - 1,
+            handle,
             pages,
             first,
         })
@@ -290,16 +317,77 @@ fn paint(page: &Page, look: Look) -> Result<Picture> {
     })
 }
 
+impl Paper for Document {
+    fn size(&mut self, page: usize) -> Result<[f32; 2]> {
+        let b = self.load_page(page as i32)?.bounds()?;
+        Ok([b.x1 - b.x0, b.y1 - b.y0])
+    }
+
+    fn draw(&mut self, page: usize, look: Look) -> Result<Picture> {
+        paint(&self.load_page(page as i32)?, look)
+    }
+
+    fn text(&mut self, page: usize) -> Result<(Vec<Line>, Vec<Link>)> {
+        let page = self.load_page(page as i32)?;
+        let text = page.to_text_page(TextPageFlags::empty())?;
+        let mut lines = vec![];
+        for block in text.blocks() {
+            for line in block.lines() {
+                let (mut text, mut edges, mut end) = (String::new(), vec![], 0.0);
+                for c in line.chars() {
+                    let Some(ch) = c.char() else { continue };
+                    let r = rect(&c.quad());
+                    text.push(ch);
+                    edges.push(r[0]);
+                    end = r[2];
+                }
+                if !text.trim().is_empty() {
+                    edges.push(end);
+                    let b = line.bounds();
+                    let rect = [b.x0, b.y0, b.x1, b.y1];
+                    lines.push(Line { rect, text, edges });
+                }
+            }
+        }
+        let links = page.links()?.map(|l| Link {
+            rect: [l.bounds.x0, l.bounds.y0, l.bounds.x1, l.bounds.y1],
+            page: l.dest.map(|d| d.loc.page_number as usize),
+            url: l.uri,
+        });
+        Ok((lines, links.collect()))
+    }
+
+    fn search(&mut self, q: &str, from: usize, to: usize) -> Result<Vec<(usize, Rect)>> {
+        // This thread reads the pages, each is searched on its own core.
+        std::thread::scope(|s| {
+            let find = |p| {
+                let page = self.load_page(p as i32)?.to_display_list(true)?;
+                Ok((p, s.spawn(move || page.search(q, 200))))
+            };
+            let pages: Vec<_> = (from..to).map(find).collect::<Result<_>>()?;
+            let mut hits = vec![];
+            for (p, found) in pages {
+                let found = found.join().ok().context("search failed")??;
+                hits.extend(found.iter().map(|quad| (p, rect(quad))));
+            }
+            Ok(hits)
+        })
+    }
+}
+
 impl Doc {
     fn ask<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Document) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&mut dyn Paper) -> Result<T> + Send + 'static,
         done: impl FnOnce(Result<T>) + Send + 'static,
     ) {
         let handle = self.handle;
         send(move |docs| {
-            let doc = docs.get(handle).and_then(Option::as_ref);
-            done(doc.context("document is closed").and_then(work));
+            let doc = docs.get_mut(handle).and_then(Option::as_mut);
+            done(
+                doc.context("document is closed")
+                    .and_then(|doc| work(&mut **doc)),
+            );
         });
     }
 
@@ -311,7 +399,7 @@ impl Doc {
         done: impl FnOnce(Result<Vec<[f32; 2]>>) + Send + 'static,
     ) {
         let end = (from + count).min(self.pages);
-        self.ask(move |doc| (from..end).map(|p| size(doc, p)).collect(), done);
+        self.ask(move |doc| (from..end).map(|p| doc.size(p)).collect(), done);
     }
 
     pub fn render(
@@ -320,47 +408,15 @@ impl Doc {
         look: Look,
         done: impl FnOnce(Result<Picture>) + Send + 'static,
     ) {
-        self.ask(move |doc| paint(&doc.load_page(page as i32)?, look), done);
+        self.ask(move |doc| doc.draw(page, look), done);
     }
 
-    /// The page's text lines, for selection, and its links.
     pub fn text(
         &self,
         page: usize,
         done: impl FnOnce(Result<(Vec<Line>, Vec<Link>)>) + Send + 'static,
     ) {
-        self.ask(
-            move |doc| {
-                let page = doc.load_page(page as i32)?;
-                let text = page.to_text_page(TextPageFlags::empty())?;
-                let mut lines = vec![];
-                for block in text.blocks() {
-                    for line in block.lines() {
-                        let (mut text, mut edges, mut end) = (String::new(), vec![], 0.0);
-                        for c in line.chars() {
-                            let Some(ch) = c.char() else { continue };
-                            let r = rect(&c.quad());
-                            text.push(ch);
-                            edges.push(r[0]);
-                            end = r[2];
-                        }
-                        if !text.trim().is_empty() {
-                            edges.push(end);
-                            let b = line.bounds();
-                            let rect = [b.x0, b.y0, b.x1, b.y1];
-                            lines.push(Line { rect, text, edges });
-                        }
-                    }
-                }
-                let links = page.links()?.map(|l| Link {
-                    rect: [l.bounds.x0, l.bounds.y0, l.bounds.x1, l.bounds.y1],
-                    page: l.dest.map(|d| d.loc.page_number as usize),
-                    url: l.uri,
-                });
-                Ok((lines, links.collect()))
-            },
-            done,
-        );
+        self.ask(move |doc| doc.text(page), done);
     }
 
     /// Where `q` occurs on `count` pages from `from`: page and place.
@@ -372,17 +428,7 @@ impl Doc {
         done: impl FnOnce(Result<Vec<(usize, Rect)>>) + Send + 'static,
     ) {
         let (q, end) = (q.to_string(), (from + count).min(self.pages));
-        self.ask(
-            move |doc| {
-                let mut hits = vec![];
-                for p in from..end {
-                    let found = doc.load_page(p as i32)?.search(&q, 200)?;
-                    hits.extend(found.iter().map(|quad| (p, rect(quad))));
-                }
-                Ok(hits)
-            },
-            done,
-        );
+        self.ask(move |doc| doc.search(&q, from, end), done);
     }
 }
 

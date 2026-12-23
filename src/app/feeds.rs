@@ -596,8 +596,8 @@ impl App {
     fn article_row(&mut self, ui: &mut Ui, r: Rect, i: usize) -> bool {
         let row = self.feeds.rows[i].clone();
         let id = ui.id(("article", row.id));
-        let tap = ui.sense(id, r, TAP | DRAG);
         let selected = i == self.feeds.selected && !ui.phone;
+        let tap = ui.sense(id, r, TAP | DRAG | if selected { HERE } else { 0 });
         let mut place = r;
         if let Some(drag) = ui.drag(id) {
             // Swiped right for read, left for a star.
@@ -657,6 +657,9 @@ impl App {
         let run = Run::new(row.title.len(), style, color);
         let title = ui.fonts.layout(&row.title, &[run], shape);
         ui.draw(&title, inside.x, inside.y);
+        if !row.read {
+            ui.say(place, "Unread");
+        }
         ui.say(place, &row.title);
         inside.cut_top(title.height + 1.0);
         let mut line = inside.cut_top(17.0);

@@ -109,11 +109,24 @@ const SCRIM: u16 = 64;
 pub const WHEEL: u16 = 128;
 /// Answers to taps, but the pointer doesn't tell.
 pub const PLAIN: u16 = 256;
+/// What keys act on while nothing has the focus.
+pub const HERE: u16 = 512;
+
+/// What a screen reader finds on screen.
+pub struct Element {
+    /// 0 for mere text.
+    pub id: Id,
+    pub rect: Rect,
+    pub text: String,
+    pub sense: u16,
+}
 
 /// Text for a screen reader.
 struct Said {
     rect: Rect,
     text: String,
+    /// Not a part of what lies under it.
+    apart: bool,
     layer: usize,
     /// How many regions there were before it.
     hits: usize,
@@ -187,6 +200,16 @@ struct Scroll {
     moved: f64,
     /// On its way: from where, to where and since when.
     aim: Option<(f32, f32, f64)>,
+}
+
+/// Something on its way to its place.
+struct Motion {
+    since: f64,
+    /// Where it comes from, and what it takes the place of.
+    from: Point,
+    old: Vec<draw::Item>,
+    /// How it looks in its place.
+    new: Vec<draw::Item>,
 }
 
 pub struct MenuItem {
@@ -267,6 +290,9 @@ pub struct Ui {
     /// Texts on screen, for screen readers.
     said: Vec<Said>,
     pub listen: bool,
+    pub apart: bool,
+    /// What the field being written to shows, and where its cursor is.
+    pub typed: Option<(String, usize)>,
     /// The part of the window drawn to.
     pub clip: Rect,
     /// A row being swiped, and how far.
@@ -306,6 +332,9 @@ pub struct Ui {
     scroll: Option<Id>,
     scrolls: HashMap<Id, Scroll>,
     heights: HashMap<Id, f32>,
+    motions: HashMap<Id, Motion>,
+    /// How far from its place all is that is drawn now.
+    carried: Point,
     popup: Option<Popup>,
     /// A menu's answer, for the pass after it was given.
     chosen: Option<(Id, usize)>,
@@ -322,6 +351,7 @@ const SLOP: f32 = 12.0;
 const PULL: f32 = 80.0;
 const HOLD: f64 = 0.5;
 const TIP: f64 = 0.6;
+const SLIDE: f64 = 0.18;
 
 impl Ui {
     pub fn new(system: Box<dyn System>) -> Ui {
@@ -346,6 +376,8 @@ impl Ui {
             native: None,
             said: vec![],
             listen: false,
+            apart: false,
+            typed: None,
             clip: Rect::default(),
             swipe: None,
             pulled: None,
@@ -379,6 +411,8 @@ impl Ui {
             scroll: None,
             scrolls: HashMap::new(),
             heights: HashMap::new(),
+            motions: HashMap::new(),
+            carried: (0.0, 0.0),
             popup: None,
             chosen: None,
             answer: None,
@@ -752,6 +786,7 @@ impl Ui {
         self.chosen = self.answer.take();
         self.tip = None;
         self.writing = None;
+        self.typed = None;
         self.native = None;
         self.typing = false;
         std::mem::swap(&mut self.hits, &mut self.before);
@@ -865,6 +900,74 @@ impl Ui {
         let result = body(self);
         self.clip = clip;
         result
+    }
+
+    /// Draws what [`Ui::slide`] moves.
+    pub fn moving<R>(&mut self, id: Id, view: Rect, body: impl FnOnce(&mut Ui) -> R) -> R {
+        let start = (self.canvas.count(), self.hits.len(), self.said.len());
+        let by = self.shifted(id);
+        let carried = std::mem::replace(&mut self.carried, by);
+        let result = self.clipped(view, body);
+        self.carried = carried;
+        self.canvas.group(id, start.0);
+        let left = self.way(id);
+        if left > 0.0
+            && let Some(m) = self.motions.get_mut(&id)
+        {
+            m.new = self.canvas.slide(start.0, m.from, left, &m.old, view);
+            // Fingers and screen readers find things where they are seen.
+            let by = (by.0 - carried.0, by.1 - carried.1);
+            let hits = self.hits[start.1..].iter_mut().map(|h| &mut h.rect);
+            let said = self.said[start.2..].iter_mut().map(|s| &mut s.rect);
+            for r in hits.chain(said) {
+                (r.x, r.y) = (r.x + by.0, r.y + by.1);
+                *r = r.common(&view);
+            }
+            self.again_soon();
+        } else {
+            self.motions.remove(&id);
+        }
+        result
+    }
+
+    /// How far from its place something still is.
+    pub fn shifted(&self, id: Id) -> Point {
+        let left = self.way(id);
+        let from = self.motions.get(&id).map_or((0.0, 0.0), |m| m.from);
+        let (x, y) = self.carried;
+        (x + from.0 * left, y + from.1 * left)
+    }
+
+    /// How much of its way something still has to go, from 1 to 0.
+    fn way(&self, id: Id) -> f32 {
+        let since = self.motions.get(&id).map_or(f64::MIN, |m| m.since);
+        (1.0 - (self.now - since) / SLIDE).max(0.0).powi(3) as f32
+    }
+
+    /// Has what is drawn next come from the right (`step` 1) or left (-1), and
+    /// what is there make room. A held key is not kept waiting.
+    pub fn slide(&mut self, id: Id, step: isize) {
+        let moves = self.way(id) > 0.0;
+        let old = match self.motions.remove(&id) {
+            _ if moves => vec![],
+            Some(m) => m.new,
+            None => self.canvas.shown(id),
+        };
+        let step = if old.is_empty() { 0 } else { step };
+        self.start(id, (self.width * step as f32, 0.0), old);
+    }
+
+    fn start(&mut self, id: Id, from: Point, old: Vec<draw::Item>) {
+        let (since, new) = (self.now, vec![]);
+        self.motions.insert(
+            id,
+            Motion {
+                since,
+                from,
+                old,
+                new,
+            },
+        );
     }
 
     /// Whether `r` can be seen at all.
@@ -1125,6 +1228,7 @@ impl Ui {
             self.said.push(Said {
                 rect: r,
                 text: text.to_string(),
+                apart: self.apart,
                 layer: self.layer,
                 hits: self.hits.len(),
             });
@@ -1133,28 +1237,60 @@ impl Ui {
 
     /// What a screen reader can go through, from top to bottom: regions that
     /// can be activated with the texts in them, and other texts (with id 0).
-    pub fn elements(&self) -> Vec<(Id, Rect, String)> {
+    pub fn elements(&self) -> Vec<Element> {
         let top = self.highest;
         let hits = self.hits.iter().enumerate();
-        let hits = hits.filter(|(_, h)| h.layer == top && h.sense & (TAP | SCRIM) == TAP);
+        let hits = hits.filter(|(_, h)| h.layer == top && h.sense != SCROLL);
         let mut all: Vec<_> = hits.map(|(i, h)| (i, h, String::new())).collect();
+        let button = |h: &Hit| h.sense & (TAP | SCRIM) == TAP;
         let mut other = vec![];
-        for said in self.said.iter().filter(|s| s.layer == top) {
+        let said = self.said.iter().filter(|s| s.layer == top);
+        for said in said.filter(|s| !s.rect.is_empty()) {
             let r = said.rect;
             let middle = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             // Regions that came later lie over the text.
             let under = all.iter_mut().rev().filter(|e| e.0 < said.hits);
-            match { under }.find(|e| e.1.rect.has(middle)) {
+            let under = { under }.find(|e| e.1.rect.has(middle));
+            match under.filter(|e| !said.apart && button(e.1)) {
                 Some(e) if e.2.is_empty() || e.2 == said.text => e.2 = said.text.clone(),
                 Some(e) => e.2 = format!("{}, {}", e.2, said.text),
-                None => other.push((0, r, said.text.clone())),
+                None => other.push(Element {
+                    id: 0,
+                    rect: r,
+                    text: said.text.clone(),
+                    sense: 0,
+                }),
             }
         }
         let all = all.into_iter().filter(|e| !e.2.is_empty());
-        let mut all: Vec<_> = all.map(|(_, h, text)| (h.id, h.rect, text)).collect();
+        let all = all.map(|(_, h, text)| Element {
+            id: h.id,
+            rect: h.rect,
+            text,
+            sense: h.sense,
+        });
+        let mut all: Vec<_> = all.collect();
         all.append(&mut other);
-        all.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)));
+        let order = |a: &Rect, b: &Rect| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x));
+        all.sort_by(|a, b| order(&a.rect, &b.rect));
         all
+    }
+
+    /// Where the keyboard is, or else what is chosen or the page that is read.
+    pub fn reading(&self) -> Option<Id> {
+        let mut hits = self.hits.iter();
+        let main = hits.find(|h| h.layer == self.highest && h.sense & (PLAIN | HERE) != 0);
+        self.focused().or(main.map(|h| h.id))
+    }
+
+    /// Whether a dialog or menu is open.
+    pub fn is_covered(&self) -> bool {
+        self.highest > 0
+    }
+
+    /// The message at the bottom of the window.
+    pub fn toasted(&self) -> Option<&str> {
+        self.toast.as_ref().map(|t| &*t.0)
     }
 
     /// Activates a region as if it was tapped.

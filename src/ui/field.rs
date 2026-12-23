@@ -238,7 +238,13 @@ impl Ui {
                 self.again = true;
             }
         }
-        self.say(r, if text.is_empty() { look.hint } else { &text });
+        self.say(r, [look.label, look.hint][look.label.is_empty() as usize]);
+        if !text.is_empty() {
+            self.say(r, &text);
+        }
+        if active && self.listen {
+            self.typed = Some((text.clone(), cursor));
+        }
         self.clipped(inside, |ui| {
             if text.is_empty() {
                 ui.label(inside, look.hint, style, 0xff888888);

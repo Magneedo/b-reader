@@ -80,9 +80,11 @@ private let fonts = NSCache<NSString, CTFont>()
 
 private func font(_ glyph: br_glyph) -> CTFont? {
   let name = String(cString: glyph.name)
-  let key = "\(name) \(glyph.weight) \(glyph.optical) \(glyph.size)" as NSString
-  if let font = fonts.object(forKey: key) { return font }
   let file = String(cString: glyph.file)
+  // Books bring fonts of the same name with other letters in them.
+  let own = file.isEmpty ? glyph.key : 0
+  let key = "\(name) \(own) \(glyph.weight) \(glyph.optical) \(glyph.size)" as NSString
+  if let font = fonts.object(forKey: key) { return font }
   var plain: CTFontDescriptor?
   if file.isEmpty {
     let data = Data(bytes: glyph.data, count: glyph.length) as CFData

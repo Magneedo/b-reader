@@ -33,6 +33,7 @@ struct Glyph {
     name: *const c_char,
     data: *const u8,
     length: usize,
+    key: u64,
     weight: f32,
     optical: f32,
     size: f32,
@@ -265,6 +266,7 @@ extern "C" fn br_news() {
 unsafe extern "C" fn br_open(paths: *const c_char) {
     let paths = unsafe { rust_text(paths) };
     shell(|s| {
+        s.close();
         s.app.add_files(paths.lines().map(Into::into).collect());
         s.news();
     });
@@ -320,9 +322,10 @@ type Each = unsafe extern "C" fn(*mut c_void, u64, f32, f32, f32, f32, *const c_
 unsafe extern "C" fn br_elements(to: *mut c_void, each: Each) {
     shell(|s| {
         let factor = factor(s);
-        for (id, r, text) in s.ui.elements() {
+        for e in s.ui.elements() {
+            let r = e.rect;
             let [x, y, w, h] = [r.x, r.y, r.w, r.h].map(|v| v / factor);
-            unsafe { each(to, id, x, y, w, h, c_text(&text).as_ptr()) };
+            unsafe { each(to, e.id, x, y, w, h, c_text(&e.text).as_ptr()) };
         }
     });
 }
@@ -395,6 +398,7 @@ impl Drawer {
             name: name.as_ptr(),
             data: f.data.as_ptr(),
             length: f.data.len(),
+            key: f.font().key.value(),
             weight: f.weight.unwrap_or(0.0),
             optical: wanted.points,
             size: wanted.size,

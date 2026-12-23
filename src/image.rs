@@ -116,10 +116,13 @@ pub fn decode(bytes: &[u8], fit: Fit) -> Result<Picture> {
     device.fill_image(&image, &matrix, 1.0, ColorParams::default())?;
     drop(device);
     let (n, stride) = (pixmap.n() as usize, pixmap.stride() as usize);
-    let mut pixels = Vec::with_capacity(to_w * to_h);
+    let mut pixels = Vec::with_capacity(keep_w * keep_h);
     let mut opaque = true;
-    for row in pixmap.samples().chunks_exact(stride).take(to_h) {
-        for p in row[..to_w * n].chunks_exact(n) {
+    // Convert only the middle of a cover, without a second pixel buffer.
+    let left = (to_w - keep_w) / 2 * n;
+    let top = (to_h - keep_h) / 2;
+    for row in pixmap.samples().chunks_exact(stride).skip(top).take(keep_h) {
+        for p in row[left..left + keep_w * n].chunks_exact(n) {
             let a = if n == 4 { p[3] } else { 255 };
             opaque &= a == 255;
             // MuPDF's colors have the alpha multiplied in.
@@ -130,29 +133,12 @@ pub fn decode(bytes: &[u8], fit: Fit) -> Result<Picture> {
             pixels.push((a as u32) << 24 | part(p[0]) << 16 | part(p[1]) << 8 | part(p[2]));
         }
     }
-    let picture = Picture {
-        width: to_w,
-        height: to_h,
+    Ok(Picture {
+        width: keep_w,
+        height: keep_h,
         pixels,
         opaque,
-    };
-    Ok(crop(picture, keep_w, keep_h))
-}
-
-/// The middle of a picture.
-fn crop(p: Picture, width: usize, height: usize) -> Picture {
-    if (p.width, p.height) == (width, height) {
-        return p;
-    }
-    let (left, top) = ((p.width - width) / 2, (p.height - height) / 2);
-    let rows = p.pixels.chunks_exact(p.width).skip(top).take(height);
-    let pixels = rows.flat_map(|r| &r[left..left + width]).copied().collect();
-    Picture {
-        width,
-        height,
-        pixels,
-        opaque: p.opaque,
-    }
+    })
 }
 
 fn webp(bytes: &[u8]) -> Result<Raw> {

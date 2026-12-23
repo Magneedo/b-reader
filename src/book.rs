@@ -38,8 +38,16 @@ pub struct Outline {
     /// Bytes of text in each chapter.
     pub lens: Vec<usize>,
     /// EPUB: the files in reading order, and the first chapter of each.
-    files: Vec<String>,
+    pub files: Vec<String>,
     firsts: Vec<usize>,
+    /// Its files are pages of a set size, and may turn from right to left.
+    #[serde(default)]
+    pub fixed: bool,
+    #[serde(default)]
+    pub right_to_left: bool,
+    /// What the book calls itself: the key to its fonts.
+    #[serde(default)]
+    pub id: String,
 }
 
 pub struct About {
@@ -179,7 +187,8 @@ impl Book {
             let firsts = &self.outline.firsts;
             let file = firsts.partition_point(|f| *f <= i).checked_sub(1)?;
             let whole = epub_file(zip, index, &self.outline.files[file]);
-            for (part, chapter) in split(whole).into_iter().enumerate() {
+            let parts = split(whole, self.outline.fixed);
+            for (part, chapter) in parts.into_iter().enumerate() {
                 if let Some(slot) = self.chapters.get(firsts[file] + part) {
                     let _ = slot.set(Arc::new(chapter));
                 }
@@ -252,17 +261,38 @@ pub const HITS: usize = 300;
 
 /// Adds the places in chapter number `c` where `q`, in lower case, occurs.
 pub fn find(chapter: &Chapter, c: usize, q: &str, hits: &mut Vec<Hit>) {
+    if q.is_empty() {
+        return;
+    }
     for (b, block) in chapter.blocks.iter().enumerate() {
         let text = block.text();
         let lower = text.to_lowercase();
-        // Lowercasing can change byte lengths; then offsets would be wrong.
-        if lower.len() != text.len() {
-            continue;
-        }
+        // Matches arrive in order. Track the original character that produced
+        // each boundary, even when lowercasing expands a letter such as İ.
+        let mut chars = text.char_indices();
+        let mut bytes = 0;
+        let mut span = 0..0;
+        let mut original = |at| {
+            while bytes <= at {
+                let (i, c) = chars.next()?;
+                bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+                span = i..i + c.len_utf8();
+            }
+            Some(span.clone())
+        };
+        let ascii = text.is_ascii();
         for (at, _) in lower.match_indices(q) {
             if hits.len() >= HITS {
                 return;
             }
+            let end = at + q.len();
+            let (at, end) = if ascii {
+                (at, end)
+            } else if let (Some(first), Some(last)) = (original(at), original(end - 1)) {
+                (first.start, last.end)
+            } else {
+                continue;
+            };
             let before = text[..at].char_indices().rev().nth(40);
             // From the start of a word on.
             let from = before.map_or(0, |(i, _)| {
@@ -274,7 +304,7 @@ pub fn find(chapter: &Chapter, c: usize, q: &str, hits: &mut Vec<Hit>) {
                 chapter: c,
                 block: b,
                 offset: text[..at].encode_utf16().count(),
-                len: text[at..at + q.len()].encode_utf16().count(),
+                len: text[at..end].encode_utf16().count(),
                 text: text[from..to].replace('\n', " "),
             });
         }
@@ -365,7 +395,7 @@ fn convert(bytes: &[u8], label: &str) -> Option<String> {
 
 /// Resolves `href` against the folder of `base` inside an archive. `..`
 /// cannot climb above the root. The fragment is returned separately.
-fn join(base: &str, href: &str) -> (String, String) {
+pub fn join(base: &str, href: &str) -> (String, String) {
     let (path, fragment) = href.split_once('#').unwrap_or((href, ""));
     let path = percent_decode(path.split('?').next().unwrap_or(""));
     if path.is_empty() {
@@ -403,7 +433,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn external(href: &str) -> bool {
+pub fn external(href: &str) -> bool {
     ["http://", "https://", "mailto:"]
         .iter()
         .any(|p| href.starts_with(p))
@@ -442,10 +472,10 @@ fn epub_file(zip: &Zip, index: &HashMap<String, usize>, file: &str) -> Chapter {
     )
 }
 
-/// Cuts a long file into chapters of `PART` blocks.
-fn split(whole: Chapter) -> Vec<Chapter> {
+/// Cuts a long file into chapters of `PART` blocks, unless it is a page.
+fn split(whole: Chapter, page: bool) -> Vec<Chapter> {
     let len = whole.blocks.len().max(1);
-    if len <= PART {
+    if len <= PART || page {
         return vec![whole];
     }
     let mut parts: Vec<Chapter> = Vec::new();
@@ -501,6 +531,11 @@ fn epub(path: &Path) -> Result<(Book, About)> {
         .filter_map(|n| by_id.get(opf.attr(n, "idref")?).map(|i| i.path.clone()))
         .collect();
     let index = spine_index(&files);
+    let fixed = named("meta").any(|n| {
+        let layout = opf.attr(n, "property") == Some("rendition:layout");
+        layout && opf.text(n).trim() == "pre-paginated"
+            || opf.attr(n, "name") == Some("fixed-layout") && opf.attr(n, "content") == Some("true")
+    });
 
     // Files are read on all cores; only what the outline needs is kept.
     let read: Vec<OnceLock<Vec<Chapter>>> = files.iter().map(|_| OnceLock::new()).collect();
@@ -511,7 +546,7 @@ fn epub(path: &Path) -> Result<(Book, About)> {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(file) = files.get(i) else { break };
-                    let _ = read[i].set(split(epub_file(&zip, &index, file)));
+                    let _ = read[i].set(split(epub_file(&zip, &index, file), fixed));
                 }
             });
         }
@@ -608,6 +643,14 @@ fn epub(path: &Path) -> Result<(Book, About)> {
     book.outline.toc = toc;
     book.outline.files = files;
     book.outline.firsts = firsts;
+    book.outline.fixed = fixed;
+    if fixed {
+        let direction = |n| opf.attr(n, "page-progression-direction");
+        book.outline.right_to_left = named("spine").any(|n| direction(n) == Some("rtl"));
+        let name = named("package").find_map(|n| opf.attr(n, "unique-identifier"));
+        let id = named("identifier").find(|&n| opf.attr(n, "id") == name);
+        book.outline.id = id.map(|n| opf.text(n)).unwrap_or_default();
+    }
     Ok((book, about))
 }
 
@@ -978,6 +1021,15 @@ mod tests {
         assert_eq!(join("ch1.xhtml", "../../etc/passwd").0, "etc/passwd");
         let own = ("a/ch1.xhtml".to_string(), "note".to_string());
         assert_eq!(join("a/ch1.xhtml", "#note"), own);
+    }
+
+    #[test]
+    fn search_keeps_original_positions_after_lowercasing() {
+        let book = text("İ 🌊 Kelp and kelp");
+        let hits = book.search("kelp");
+        let places: Vec<_> = hits.iter().map(|h| (h.offset, h.len)).collect();
+        assert_eq!(places, [(5, 4), (14, 4)]);
+        assert_eq!(book.search("i")[0].len, 1);
     }
 
     #[test]

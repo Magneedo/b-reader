@@ -397,7 +397,8 @@ impl Flow {
     fn turn(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common, step: isize) {
         common.since += 1;
         self.part = None;
-        if self.paged(app) {
+        let paged = self.paged(app);
+        if paged {
             let next = self.page.checked_add_signed(step);
             if let Some(next) = next.filter(|n| *n < self.pages.len()) {
                 self.page = next;
@@ -405,6 +406,8 @@ impl Flow {
                 self.selection = None;
                 self.flash = None;
                 common.moved(ui);
+                let page = ui.id("page");
+                ui.slide(page, step);
                 return;
             }
         } else {
@@ -418,6 +421,10 @@ impl Flow {
             Some(c) if c < self.lens.len() => {
                 self.go(ui, common, c, (0, 0));
                 self.part = (step < 0).then_some(0.999999);
+                if paged {
+                    let page = ui.id("page");
+                    ui.slide(page, step);
+                }
             }
             _ if step > 0 && self.article.is_some() => self.step(app, common, 1),
             _ => {}
@@ -1252,7 +1259,9 @@ impl Flow {
         if self.paged(app) {
             let tap = ui.sense(body, window, TAP | DRAG | WHEEL | PLAIN);
             self.origin = (x, area.y + self.top);
-            ui.clipped(area, |ui| self.draw(app, ui, common, link));
+            let page = ui.id("page");
+            ui.moving(page, area, |ui| self.draw(app, ui, common, link));
+            self.origin.0 += ui.shifted(page).0;
             if tap.clicked {
                 self.tap(app, ui, common);
             }

@@ -176,6 +176,9 @@ impl Ui {
     /// A row of a list: filled when selected or focused.
     pub fn row(&mut self, id: Id, r: Rect, selected: bool) -> Tap {
         let tap = self.tap(id, r);
+        if selected {
+            self.say(r, "Selected");
+        }
         if selected || tap.focused {
             self.fill(r, 0.0, ACCENT);
         } else if tap.over || tap.down {
@@ -234,6 +237,9 @@ impl Ui {
         for (i, (icon, label)) in options.iter().enumerate() {
             let place = rect(r.x + width * i as f32, r.y, width, r.h);
             let tap = self.tap(self.id(("segment", label, i)), place);
+            if i == chosen {
+                self.say(place, "Selected");
+            }
             let inside = place.inset(BORDER / 2.0, BORDER / 2.0);
             // Only the outer ends are round.
             let radius = r.h / 2.0;
@@ -541,18 +547,27 @@ impl Ui {
 
     // --- Panels ---
 
-    /// Something above the page, which is dimmed; true when it should close.
-    fn panel(&mut self, id: Id, r: Rect, shade: u32, body: impl FnOnce(&mut Ui, Rect)) -> bool {
+    /// Something above the page, which is dimmed unless it comes up by `rise`
+    /// 0; true when it should close.
+    fn panel(&mut self, id: Id, r: Rect, rise: f32, body: impl FnOnce(&mut Ui, Rect)) -> bool {
         self.above(|ui| {
             let window = ui.window();
-            ui.fill(window, 0.0, shade);
             let outside = ui.id(("outside", id));
+            if rise > 0.0 {
+                if !ui.before.iter().any(|h| h.id == outside) {
+                    ui.start(id, (0.0, rise), vec![]);
+                }
+                let shade = (0x8a as f32 * (1.0 - ui.way(id))) as u32;
+                ui.fill(window, 0.0, shade << 24);
+            }
             let tap = ui.sense(outside, window, TAP | SCRIM);
-            // The panel itself swallows clicks.
-            ui.sense(ui.id(("inside", id)), r, DRAG);
-            ui.fill(r, 12.0, BACK);
-            ui.clipped(r, |ui| ui.scoped(id, |ui| body(ui, r)));
-            ui.border(r, 12.0, LINE, BORDER);
+            ui.moving(id, window, |ui| {
+                // The panel itself swallows clicks.
+                ui.sense(ui.id(("inside", id)), r, DRAG);
+                ui.fill(r, 12.0, BACK);
+                ui.clipped(r, |ui| ui.scoped(id, |ui| body(ui, r)));
+                ui.border(r, 12.0, LINE, BORDER);
+            });
             tap.clicked || ui.pressed(Key::Escape)
         })
     }
@@ -586,7 +601,7 @@ impl Ui {
         if low {
             place.y = room.bottom() - height;
         }
-        self.panel(id, place, 0x8a000000, |ui, r| {
+        self.panel(id, place, if low { height } else { 24.0 }, |ui, r| {
             ui.scroll_free(content, r.inset(BORDER, pad), |ui, r| {
                 body(ui, r.inset(pad - BORDER, 0.0))
             });
@@ -607,9 +622,7 @@ impl Ui {
         let height = height.min(room.h);
         let mut place = room.center(width.min(room.w - 16.0), height);
         place.y = room.bottom() - height;
-        self.panel(id, place, 0x8a000000, |ui, r| {
-            body(ui, r.inset(BORDER, BORDER))
-        })
+        self.panel(id, place, height, |ui, r| body(ui, r.inset(BORDER, BORDER)))
     }
 
     /// `Some(None)` when the menu was left without a choice.
@@ -645,7 +658,7 @@ impl Ui {
             let first = shown.unwrap_or(0) as f32 * ROW - height / 2.0 + ROW;
             self.set_offset(list, first);
         }
-        let closed = self.panel(id, rect(x, y, width, height), 0, |ui, r| {
+        let closed = self.panel(id, rect(x, y, width, height), 0.0, |ui, r| {
             ui.scroll(list, r.inset(BORDER, 6.0), all, |ui, r| {
                 for (i, item) in items.iter().enumerate() {
                     let place = rect(r.x, r.y + i as f32 * ROW, r.w, ROW);
@@ -690,7 +703,9 @@ impl Ui {
         let place = rect((self.width - w) / 2.0, self.height - low - h, w, h);
         self.clip = self.window();
         self.fill(place, 12.0, ACCENT);
+        self.apart = true;
         self.say(place, text);
+        self.apart = false;
         self.draw(&layout, place.x + 16.0, place.y + 14.0);
     }
 

@@ -113,16 +113,17 @@ impl App {
         c.y += ui.paragraph(c.rest(), &text, BODY, TEXT, 3) + 12.0;
         let mut wrap = Wrap::new(c.rest(), 40.0);
         if wrap.buttons(ui, &["Sign out"], Kind_::Outlined).is_some() {
-            let text = "Sign out of FreshRSS? Cached articles are removed. Highlights and notes are kept for export. Nothing changes on the server.";
+            let text = "Sign out of FreshRSS? Cached articles, full-text preferences and unsent changes are removed. Highlights and notes are kept for export.";
             ui.ask(dialog_id("sign out"), text, "Sign out");
         }
         if ui.chosen(dialog_id("sign out")).is_some() {
             action(crate::feeds::logout, |app, result| {
                 if let Err(e) = result {
-                    app.say(e);
+                    return app.say(e);
                 }
                 app.settings.load_account();
-                app.feeds.start();
+                app.feeds = super::feeds::Page::new();
+                app.search = super::search::Page::default();
             });
         }
         c.y = wrap.bottom();
@@ -176,12 +177,7 @@ impl App {
                 ("opds_user", page.user.text.trim().to_string()),
                 ("opds_password", page.password.text.clone()),
             ];
-            let work = move || {
-                for (key, value) in &values {
-                    db::set_setting(key, value)?;
-                }
-                opds::sync()
-            };
+            let work = move || opds::save_and_sync(&values);
             action(work, |app, result| {
                 app.settings.syncing = false;
                 match result {

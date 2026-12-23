@@ -336,8 +336,40 @@ pub fn search(q: &str) -> Result<Vec<Hit>> {
 /// The words around a hit. Asked for only when the hit comes on screen.
 pub fn snippet(q: &str, row: i64) -> Result<String> {
     let view = view();
+    let mut stmt = view.prepare_cached("SELECT body FROM search_rows WHERE id = ?")?;
+    let around: Option<String> =
+        stmt.query_row([row], |r| Ok(around(q, r.get_ref(0)?.as_str()?)))?;
+    if let Some(around) = around {
+        return Ok(around);
+    }
+    // Matched some other way: without its accents, or in the title only.
     let mut stmt = view.prepare_cached(
         "SELECT snippet(search, 1, '', '', '…', 16) FROM search WHERE search MATCH ? AND rowid = ?",
     )?;
     Ok(stmt.query_row(params![fts_query(q), row], |r| r.get(0))?)
+}
+
+/// Some words of `body` from shortly before the first word of `q` on.
+fn around(q: &str, body: &str) -> Option<String> {
+    let mut words = q.split(|c: char| !c.is_alphanumeric());
+    let word = words.find(|w| !w.is_empty())?.to_ascii_lowercase();
+    let part = words.all(str::is_empty); // the last word may still be growing
+    let lower = body.to_ascii_lowercase();
+    let whole = |at: &usize| {
+        let after = &lower[at + word.len()..];
+        !lower[..*at].ends_with(char::is_alphanumeric)
+            && (part || !after.starts_with(char::is_alphanumeric))
+    };
+    let at = lower.match_indices(&word).map(|m| m.0).find(whole)?;
+    let before = body[..at].rmatch_indices(char::is_whitespace);
+    let from = before.map(|m| m.0 + m.1.len()).nth(4).unwrap_or(0);
+    let mut out = String::from(if from > 0 { "…" } else { "" });
+    let mut words = body[from..].split_whitespace();
+    for word in words.by_ref().take(16) {
+        out.push_str(word);
+        out.push(' ');
+    }
+    out.pop();
+    out.push_str(if words.next().is_some() { "…" } else { "" });
+    Some(out)
 }

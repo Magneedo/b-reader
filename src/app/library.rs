@@ -43,12 +43,6 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new() -> Page {
-        let mut page = Page::default();
-        page.load();
-        page
-    }
-
     pub fn load(&mut self) {
         let (show, sort) = (SHOWS[self.show].0, SORTS[self.sort].0);
         if let Ok(books) = core::books(show, sort, &self.query.text) {
@@ -250,7 +244,7 @@ impl App {
         let mut inside = r.inset(6.0, 6.0);
         let place = ui.snap(inside.cut_top(cover));
         self.cover(ui, place, &book);
-        ui.say(r, &format!("{}, {}", book.title, book.author));
+        ui.say(r, &book.title);
         if let Some(open) = self.library.downloads.get(&book.id) {
             let _ = open;
             ui.fill(place, 12.0, 0xb3222222);
@@ -265,11 +259,13 @@ impl App {
             let badge = rect(place.right() - 36.0, place.y + 8.0, 28.0, 28.0);
             ui.fill(badge, 14.0, BACK);
             ui.icon(badge, icons::CLOUD_DOWNLOAD, 16.0, TEXT);
+            ui.say(badge, "Not downloaded");
         }
         if book.finished {
             let badge = rect(place.x + 8.0, place.y + 8.0, 28.0, 28.0);
             ui.fill(badge, 14.0, ACCENT);
             ui.icon(badge, icons::DONE, 16.0, TEXT);
+            ui.say(badge, "Finished");
         } else if book.progress > 0.0 {
             let bar = rect(place.x + 10.0, place.bottom() - 11.0, place.w - 20.0, 4.0);
             ui.fill(bar, 2.0, LINE);

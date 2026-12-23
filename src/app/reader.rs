@@ -112,8 +112,10 @@ pub fn number(place: &Value, key: &str) -> usize {
 fn export() {
     jobs::run(Kind::Action, || {
         let dir = db::setting("export_dir").unwrap_or_default();
-        if !dir.is_empty() {
-            let _ = core::export(std::path::Path::new(&dir));
+        if !dir.is_empty()
+            && let Err(e) = core::export(std::path::Path::new(&dir))
+        {
+            jobs::reply(move |app: &mut App| app.say(format!("Export failed: {e}")));
         }
     });
 }
@@ -235,7 +237,9 @@ impl Common {
     pub fn status(&self, app: &App, ui: &mut Ui, text: &str) {
         let body = Common::body(ui);
         let line = rect(body.x + 8.0, body.bottom(), body.w - 16.0, 22.0);
+        ui.apart = true;
         ui.label_at(line, text, Style::new(12.0), app.prefs.dim(), Align::Center);
+        ui.apart = false;
     }
 
     /// The bar at the top: back, title, and as many buttons as fit; the rest
@@ -791,7 +795,13 @@ impl App {
                         common: Common::new(doc, opened.title, vec![]),
                         view: View::Pages(Box::new(super::paged::Paged::comic(comic, &place))),
                     },
-                    core::Engine::Pages(pages) => Reader {
+                    core::Engine::Pages(pages, Some(book)) => Reader {
+                        common: Common::new(doc, opened.title, book.outline.toc.clone()),
+                        view: View::Pages(Box::new(super::paged::Paged::book(
+                            pages, &place, &book,
+                        ))),
+                    },
+                    core::Engine::Pages(pages, None) => Reader {
                         common: Common::new(doc, opened.title, vec![]),
                         view: View::Pages(Box::new(super::paged::Paged::pages(
                             pages,

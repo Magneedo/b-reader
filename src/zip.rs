@@ -121,6 +121,9 @@ impl Zip {
         }
         // Bytes put in front of an archive shift every address in it.
         let shift = start.checked_sub(size)?.checked_sub(at)?;
+        if size > 64 << 20 || count > 100_000 {
+            return None;
+        }
         let d = read(at + shift, size)?;
         let mut entries = Vec::with_capacity(count.min(20_000) as usize);
         let mut p = 0;
@@ -141,6 +144,9 @@ impl Zip {
             };
             let mut x = p + 46 + name;
             let extra_end = x + extra;
+            if extra_end + note > d.len() {
+                return None;
+            }
             while x + 4 <= extra_end {
                 let (id, n) = (int(&d, x, 2)?, int(&d, x + 2, 2)? as usize);
                 if id == 1 {
@@ -154,11 +160,14 @@ impl Zip {
                 }
                 x += 4 + n;
             }
+            if e.method == 0 && !e.locked && e.packed != e.size {
+                return None;
+            }
             e.at = e.at.checked_add(shift)?;
             entries.push(e);
             p = extra_end + note;
         }
-        Some(entries)
+        (entries.len() as u64 == count).then_some(entries)
     }
 
     /// Refuses archives with absurdly many or large files.

@@ -492,7 +492,18 @@ pub fn parse(html: &str) -> Dom<'_> {
 /// XML: elements nest as written, and names lose their namespace prefix.
 /// Mistakes are read as well as they can be.
 pub fn parse_xml(xml: &str) -> Dom<'_> {
+    xml_tree(xml).0
+}
+
+/// Catalog sync prunes missing books, so it needs a complete document.
+pub fn complete_xml(xml: &str) -> Option<Dom<'_>> {
+    let (doc, complete) = xml_tree(xml);
+    complete.then_some(doc)
+}
+
+fn xml_tree(xml: &str) -> (Dom<'_>, bool) {
     let mut b = Builder::new(xml.len());
+    let mut complete = true;
     let local = |n: &str| n.rfind(':').map_or(0, |at| at + 1);
     let bytes = xml.as_bytes();
     let mut at = 0;
@@ -528,6 +539,7 @@ pub fn parse_xml(xml: &str) -> Dom<'_> {
                 .next()
                 .unwrap_or("");
             let name = &name[local(name)..];
+            complete &= current != 0 && b.dom.name(current) == name && rest.contains('>');
             let open = b.open.iter().rposition(|&i| b.dom.name(i) == name);
             b.open.truncate(open.unwrap_or(b.open.len()).max(1));
             at = skip(">");
@@ -540,6 +552,7 @@ pub fn parse_xml(xml: &str) -> Dom<'_> {
             let from = at + 1;
             let first = b.dom.attrs.len();
             let Some((name, attrs, closed, after)) = b.tag(xml, from) else {
+                complete = false;
                 break;
             };
             // The tag as written: XML tells capitals apart.
@@ -559,7 +572,7 @@ pub fn parse_xml(xml: &str) -> Dom<'_> {
             at = after;
         }
     }
-    b.dom
+    (b.dom, complete && b.open.len() == 1)
 }
 
 impl<'a> Builder<'a> {

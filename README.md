@@ -12,7 +12,7 @@ One program of about 9 MB that starts in a blink and draws its own window. It is
 - **Books** come from an OPDS catalog, such as [Calibre-Web](https://github.com/janeczku/calibre-web), or from files on your device.
 - **Highlights, notes, bookmarks and positions** stay on the device. On Linux they can be written out as Markdown.
 
-It reads EPUB, MOBI and AZW3 without DRM, FB2, HTML, Markdown and plain text; PDF and XPS; and CBZ, CBR, CB7, CBT and folders of pictures as comics. It does not read books with DRM, KFX or DjVu, and unusual styling in ebooks may be lost.
+It reads EPUB, MOBI and AZW3 without DRM, FB2, HTML, Markdown, plain text, PDF and XPS. Comics can be CBZ, CBR, CB7, CBT or folders of pictures. Fixed-layout EPUBs keep their page layout, except for tables, turned text, letter spacing, line drawings, list bullets and WOFF fonts. Books with DRM, KFX and DjVu are unsupported.
 
 ## Install
 
@@ -26,7 +26,7 @@ Download the package from [Releases](https://github.com/Magneedo/b-reader/releas
 
 It installs to `~/.local`; `PREFIX=/usr/local ./install.sh` installs elsewhere, and `./install.sh --uninstall` removes it again. Your library in `~/.local/share/xyz.brendynmarroquin.breader` stays.
 
-B-Reader runs on Wayland and X11. It needs glibc 2.39 or later and uses libcurl, fontconfig and, for CBR, CB7 and CBT, libarchive. Nearly every desktop has them.
+B-Reader runs on Wayland and X11. It needs glibc 2.39 or later and uses libcurl, fontconfig and, for CBR, CB7 and CBT, libarchive. Screen readers such as Orca can use it.
 
 ### iPhone and iPad
 
@@ -38,11 +38,11 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 
 ## Use
 
-**Feeds.** Sign in with your FreshRSS address, user name and API password. FreshRSS has the password under Settings → Profile, and needs "Allow API access" turned on under Authentication. Open the menu of a feed to rename or move it, to unsubscribe, or to have the full text of its articles loaded from their pages.
+**Feeds.** Sign in with the final address of your FreshRSS server, user name and API password. FreshRSS has the password under Settings → Profile, and needs "Allow API access" turned on under Authentication. Open the menu of a feed to rename or move it, to unsubscribe, or to have the full text of its articles loaded from their pages.
 
 **Library.** Enter the address of your OPDS catalog in Settings, or add files yourself. On Linux you can also pass them to the command: `b-reader book.epub`. On iOS, share or open a file with B-Reader; it keeps its own copy.
 
-**Reading.** Tap the middle of a page for the controls, and the sides or swipe to turn it. Select text to highlight it, add a note, or look it up. *Look up* sends the selected words to Wiktionary and Wikipedia; nothing else you read leaves your servers and your device.
+**Reading.** Tap the middle of a page for the controls, and the sides or swipe to turn it. Select text to highlight it, add a note, or look it up. *Look up* sends the selected words to Wiktionary and Wikipedia. Loading pictures and full articles also contacts the sites that host them.
 
 **Keyboard.** Press `?` anywhere for the shortcuts of that page.
 
