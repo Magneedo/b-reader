@@ -5,5 +5,5 @@ CFLAGS = "-include cmaps.h -DNO_CJK -fno-asynchronous-unwind-tables -fno-unwind-
 LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_SOUNDEX -USQLITE_ENABLE_API_ARMOR -DSQLITE_DQS=0"
 
 # Relocations in their packed form (glibc 2.36 or later), equal functions once.
-[target.'cfg(target_os = "linux")']
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
 rustflags = ["-Clink-args=-Wl,-z,pack-relative-relocs -Wl,--icf=safe"]

@@ -1,0 +1,424 @@
+abk ab Abkhazian
+ace - Achinese
+ach - Acoli
+ada - Adangme
+ady - Adyghe
+aar aa Afar
+afh - Afrihili
+afr af Afrikaans
+ain - Ainu
+aka ak Akan
+akk - Akkadian
+sqi sq Albanian
+ale - Aleut
+amh am Amharic
+anp - Angika
+ara ar Arabic
+arg an Aragonese
+arp - Arapaho
+arw - Arawak
+hye hy Armenian
+rup - Aromanian
+asm as Assamese
+ast - Asturian
+ava av Avaric
+ave ae Avestan
+awa - Awadhi
+aym ay Aymara
+aze az Azerbaijani
+ban - Balinese
+bal - Baluchi
+bam bm Bambara
+bas - Basa
+bak ba Bashkir
+eus eu Basque
+bej - Beja
+bel be Belarusian
+bem - Bemba
+ben bn Bengali
+bho - Bhojpuri
+bik - Bikol
+bin - Bini
+bis bi Bislama
+byn - Blin
+zbl - Blissymbols
+bos bs Bosnian
+bra - Braj
+bre br Breton
+bug - Buginese
+bul bg Bulgarian
+bua - Buriat
+mya my Burmese
+cad - Caddo
+cat ca Catalan
+ceb - Cebuano
+khm km Central Khmer
+chg - Chagatai
+cha ch Chamorro
+che ce Chechen
+chr - Cherokee
+chy - Cheyenne
+chb - Chibcha
+nya ny Chichewa
+zho zh Chinese
+chn - Chinook jargon
+chp - Chipewyan
+cho - Choctaw
+chu cu Church Slavic
+chk - Chuukese
+chv cv Chuvash
+nwc - Classical Newari
+syc - Classical Syriac
+cop - Coptic
+cor kw Cornish
+cos co Corsican
+cre cr Cree
+mus - Creek
+crp - Creoles and pidgins
+cpe - Creoles and pidgins, English based
+cpf - Creoles and pidgins, French-based
+cpp - Creoles and pidgins, Portuguese-based
+crh - Crimean Tatar
+hrv hr Croatian
+ces cs Czech
+dak - Dakota
+dan da Danish
+dar - Dargwa
+del - Delaware
+din - Dinka
+div dv Divehi
+doi - Dogri
+dua - Duala
+nld nl Dutch
+dum - Dutch, Middle
+dyu - Dyula
+dzo dz Dzongkha
+frs - Eastern Frisian
+efi - Efik
+egy - Egyptian (Ancient)
+eka - Ekajuk
+elx - Elamite
+eng en English
+enm - English, Middle
+ang - English, Old
+myv - Erzya
+epo eo Esperanto
+est et Estonian
+ewe ee Ewe
+ewo - Ewondo
+fan - Fang
+fat - Fanti
+fao fo Faroese
+fij fj Fijian
+fil - Filipino
+fin fi Finnish
+fon - Fon
+fra fr French
+frm - French, Middle
+fro - French, Old
+fur - Friulian
+ful ff Fulah
+gaa - Ga
+gla gd Gaelic
+car - Galibi Carib
+glg gl Galician
+lug lg Ganda
+gay - Gayo
+gba - Gbaya
+gez - Geez
+kat ka Georgian
+deu de German
+gmh - German, Middle High
+goh - German, Old High
+gil - Gilbertese
+gon - Gondi
+gor - Gorontalo
+got - Gothic
+grb - Grebo
+ell el Greek
+grc - Greek, Ancient
+grn gn Guarani
+guj gu Gujarati
+gwi - Gwich'in
+hai - Haida
+hat ht Haitian
+hau ha Hausa
+haw - Hawaiian
+heb he Hebrew
+her hz Herero
+hil - Hiligaynon
+hin hi Hindi
+hmo ho Hiri Motu
+hit - Hittite
+hmn - Hmong
+hun hu Hungarian
+hup - Hupa
+iba - Iban
+isl is Icelandic
+ido io Ido
+ibo ig Igbo
+ilo - Iloko
+smn - Inari Sami
+ind id Indonesian
+inh - Ingush
+ina ia Interlingua (International Auxiliary Language Association)
+ile ie Interlingue
+iku iu Inuktitut
+ipk ik Inupiaq
+gle ga Irish
+mga - Irish, Middle
+sga - Irish, Old
+ita it Italian
+jpn ja Japanese
+jav jv Javanese
+jrb - Judeo-Arabic
+jpr - Judeo-Persian
+kbd - Kabardian
+kab - Kabyle
+kac - Kachin
+kal kl Kalaallisut
+xal - Kalmyk
+kam - Kamba
+kan kn Kannada
+kau kr Kanuri
+kaa - Kara-Kalpak
+krc - Karachay-Balkar
+krl - Karelian
+kas ks Kashmiri
+csb - Kashubian
+kaw - Kawi
+kaz kk Kazakh
+kha - Khasi
+kho - Khotanese
+kik ki Kikuyu
+kmb - Kimbundu
+kin rw Kinyarwanda
+kir ky Kirghiz
+tlh - Klingon
+kom kv Komi
+kon kg Kongo
+kok - Konkani
+kor ko Korean
+kos - Kosraean
+kpe - Kpelle
+kua kj Kuanyama
+kum - Kumyk
+kur ku Kurdish
+kru - Kurukh
+kut - Kutenai
+lad - Ladino
+lah - Lahnda
+lam - Lamba
+lao lo Lao
+lat la Latin
+lav lv Latvian
+lez - Lezghian
+lim li Limburgan
+lin ln Lingala
+lit lt Lithuanian
+jbo - Lojban
+nds - Low German
+dsb - Lower Sorbian
+loz - Lozi
+lub lu Luba-Katanga
+lua - Luba-Lulua
+lui - Luiseno
+smj - Lule Sami
+lun - Lunda
+luo - Luo (Kenya and Tanzania)
+lus - Lushai
+ltz lb Luxembourgish
+mkd mk Macedonian
+mad - Madurese
+mag - Magahi
+mai - Maithili
+mak - Makasar
+mlg mg Malagasy
+msa ms Malay
+mal ml Malayalam
+mlt mt Maltese
+mnc - Manchu
+mdr - Mandar
+man - Mandingo
+mni - Manipuri
+glv gv Manx
+mri mi Maori
+arn - Mapudungun
+mar mr Marathi
+chm - Mari
+mah mh Marshallese
+mwr - Marwari
+mas - Masai
+men - Mende
+mic - Mi'kmaq
+min - Minangkabau
+mwl - Mirandese
+moh - Mohawk
+mdf - Moksha
+lol - Mongo
+mon mn Mongolian
+cnr - Montenegrin
+mos - Mossi
+mul - Multiple languages
+nqo - N'Ko
+nau na Nauru
+nav nv Navajo
+ndo ng Ndonga
+nap - Neapolitan
+new - Nepal Bhasa
+nep ne Nepali
+nia - Nias
+niu - Niuean
+zxx - No linguistic content
+nog - Nogai
+non - Norse, Old
+nde nd North Ndebele
+frr - Northern Frisian
+sme se Northern Sami
+nor no Norwegian
+nob nb Norwegian Bokmål
+nno nn Norwegian Nynorsk
+nym - Nyamwezi
+nyn - Nyankole
+nyo - Nyoro
+nzi - Nzima
+oci oc Occitan
+arc - Official Aramaic
+oji oj Ojibwa
+ori or Oriya
+orm om Oromo
+osa - Osage
+oss os Ossetian
+pal - Pahlavi
+pau - Palauan
+pli pi Pali
+pam - Pampanga
+pag - Pangasinan
+pan pa Panjabi
+pap - Papiamento
+nso - Pedi
+fas fa Persian
+peo - Persian, Old
+phn - Phoenician
+pon - Pohnpeian
+pol pl Polish
+por pt Portuguese
+pro - Provençal, Old
+pus ps Pushto
+que qu Quechua
+raj - Rajasthani
+rap - Rapanui
+rar - Rarotongan
+ron ro Romanian
+roh rm Romansh
+rom - Romany
+run rn Rundi
+rus ru Russian
+sam - Samaritan Aramaic
+smo sm Samoan
+sad - Sandawe
+sag sg Sango
+san sa Sanskrit
+sat - Santali
+srd sc Sardinian
+sas - Sasak
+sco - Scots
+sel - Selkup
+srp sr Serbian
+srr - Serer
+shn - Shan
+sna sn Shona
+iii ii Sichuan Yi
+scn - Sicilian
+sid - Sidamo
+bla - Siksika
+snd sd Sindhi
+sin si Sinhala
+sms - Skolt Sami
+den - Slave (Athapascan)
+slk sk Slovak
+slv sl Slovenian
+sog - Sogdian
+som so Somali
+snk - Soninke
+sot st Sotho, Southern
+nbl nr South Ndebele
+alt - Southern Altai
+sma - Southern Sami
+spa es Spanish
+srn - Sranan Tongo
+zgh - Standard Moroccan Tamazight
+suk - Sukuma
+sux - Sumerian
+sun su Sundanese
+sus - Susu
+swa sw Swahili
+ssw ss Swati
+swe sv Swedish
+gsw - Swiss German
+syr - Syriac
+tgl tl Tagalog
+tah ty Tahitian
+tgk tg Tajik
+tmh - Tamashek
+tam ta Tamil
+tat tt Tatar
+tel te Telugu
+ter - Tereno
+tet - Tetum
+tha th Thai
+bod bo Tibetan
+tig - Tigre
+tir ti Tigrinya
+tem - Timne
+tiv - Tiv
+dgr - Tlicho
+tli - Tlingit
+tpi - Tok Pisin
+tkl - Tokelau
+tog - Tonga (Nyasa)
+ton to Tonga (Tonga Islands)
+tsi - Tsimshian
+tso ts Tsonga
+tsn tn Tswana
+tum - Tumbuka
+tur tr Turkish
+ota - Turkish, Ottoman
+tuk tk Turkmen
+tvl - Tuvalu
+tyv - Tuvinian
+twi tw Twi
+udm - Udmurt
+uga - Ugaritic
+uig ug Uighur
+ukr uk Ukrainian
+umb - Umbundu
+mis - Uncoded languages
+und - Undetermined
+hsb - Upper Sorbian
+urd ur Urdu
+uzb uz Uzbek
+vai - Vai
+ven ve Venda
+vie vi Vietnamese
+vol vo Volapük
+vot - Votic
+wln wa Walloon
+war - Waray
+was - Washo
+cym cy Welsh
+fry fy Western Frisian
+wal - Wolaitta
+wol wo Wolof
+xho xh Xhosa
+sah - Yakut
+yao - Yao
+yap - Yapese
+yid yi Yiddish
+yor yo Yoruba
+zap - Zapotec
+zza - Zaza
+zen - Zenaga
+zha za Zhuang
+zul zu Zulu
+zun - Zuni
