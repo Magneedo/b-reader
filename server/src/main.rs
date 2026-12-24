@@ -11,6 +11,7 @@
 //!     feeds/      feeds and articles, as FreshRSS keeps them
 //!     cache/      small covers and the like; may be deleted
 
+mod accounts;
 mod books;
 mod clean;
 mod client;
@@ -21,6 +22,7 @@ mod html;
 mod http;
 mod select;
 mod session;
+mod sync;
 mod text;
 mod time;
 mod util;
