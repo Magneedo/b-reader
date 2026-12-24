@@ -119,6 +119,20 @@ fn api_base(url: &str) -> String {
 }
 
 pub fn login(url: &str, user: &str, password: &str) -> Result<()> {
+    let refused = "wrong user name or API password";
+    sign_in(url, user, password, false).map_err(|e| api_error(e, refused))
+}
+
+/// The same for a B-Reader Server, whose feeds may be the ones that are here
+/// already: then the articles and their marks stay.
+pub fn login_with(url: &str, user: &str, token: &str) -> Result<()> {
+    if account().is_ok() {
+        let _ = push();
+    }
+    sign_in(url, user, token, true)
+}
+
+fn sign_in(url: &str, user: &str, password: &str, may_keep: bool) -> Result<()> {
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let base = api_base(url);
     let request = Request {
@@ -129,21 +143,40 @@ pub fn login(url: &str, user: &str, password: &str) -> Result<()> {
         follow: false,
         ..Default::default()
     };
-    let (_, body) =
-        net::fetch(&request).map_err(|e| api_error(e, "wrong user name or API password"))?;
+    let (_, body) = net::fetch(&request)?;
     let body = String::from_utf8_lossy(&body);
     let auth = body
         .lines()
         .find_map(|l| l.strip_prefix("Auth="))
         .context("the server did not sign in; is its API enabled?")?;
-    if db::setting("feeds_url").as_deref() != Some(&base)
-        || db::setting("feeds_user").as_deref() != Some(user)
-    {
+    let same = db::setting("feeds_url").as_deref() == Some(&base)
+        && db::setting("feeds_user").as_deref() == Some(user);
+    if !same && !(may_keep && knows_ours(&base, auth)?) {
         logout_locked()?;
     }
     db::set_setting("feeds_url", &base)?;
     db::set_setting("feeds_user", user)?;
     db::set_setting("feeds_auth", auth)
+}
+
+/// Whether a server has the articles that are here, with the same numbers.
+fn knows_ours(base: &str, auth: &str) -> Result<bool> {
+    let ours: HashMap<i64, String> = {
+        let view = view();
+        let mut stmt = view.prepare("SELECT id, url FROM articles ORDER BY id DESC LIMIT 50")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    if ours.is_empty() {
+        return Ok(false);
+    }
+    let ids: Vec<String> = ours.keys().map(i64::to_string).collect();
+    let form = net::pairs(ids.iter().map(|id| ("i", &**id)));
+    let list = call_with(base, auth, "stream/items/contents", &[], Some(form))?;
+    let list: Value = serde_json::from_slice(&list).context("invalid articles")?;
+    let theirs = list["items"].as_array().into_iter().flatten();
+    let mut urls = theirs.filter_map(|item| item["canonical"][0]["href"].as_str());
+    Ok(urls.any(|url| ours.values().any(|our| !our.is_empty() && our == url)))
 }
 
 pub fn logout() -> Result<()> {
@@ -182,6 +215,16 @@ const SIGN_IN_AGAIN: &str = "the server refused the sign-in; sign in again in Se
 /// One API call: a GET with `query`, or a POST when there is a `form`.
 fn call(path: &str, query: &[(&str, &str)], form: Option<String>) -> Result<Vec<u8>> {
     let (base, auth) = account()?;
+    call_with(&base, &auth, path, query, form)
+}
+
+fn call_with(
+    base: &str,
+    auth: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    form: Option<String>,
+) -> Result<Vec<u8>> {
     let mut url = format!("{base}/reader/api/0/{path}");
     if !query.is_empty() {
         url += "?";

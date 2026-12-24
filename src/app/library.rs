@@ -14,10 +14,11 @@ pub const KEYS: [(&str, &str); 3] = [
     ("r", "Sync with the book server"),
 ];
 
-const SHOWS: [(Show, &str); 4] = [
+const SHOWS: [(Show, &str); 5] = [
     (Show::All, "All"),
     (Show::Reading, "Reading"),
     (Show::Finished, "Finished"),
+    (Show::Favorites, "Favorites"),
     (Show::Offline, "Offline"),
 ];
 const SORTS: [(Sort, &str); 4] = [
@@ -70,7 +71,8 @@ pub fn synced(result: Result<usize>) -> String {
 
 impl App {
     /// Copies the server's catalog. Quiet: at launch, when none may be set.
-    fn sync_library(&mut self, quiet: bool) {
+    pub(super) fn sync_library(&mut self, quiet: bool) {
+        self.sync_in(0.0);
         if self.library.syncing {
             return;
         }
@@ -148,7 +150,7 @@ impl App {
             ui.set_offset(ui.id("grid"), 0.0);
         }
         let options = SHOWS.map(|s| ('\0', s.1));
-        let place = wrap.place(330.0f32.min(r.w)).inset(0.0, 3.0);
+        let place = wrap.place(400.0f32.min(r.w)).inset(0.0, 3.0);
         if let Some(i) = ui.segments(place, &options, page.show) {
             page.show = i;
             page.load();
@@ -356,6 +358,15 @@ impl App {
                 let (id, finished) = (book.id, !book.finished);
                 self.change_book(move || core::set_finished(id, finished));
             }
+            let label = match book.favorite {
+                true => "Remove from favorites",
+                false => "Add to favorites",
+            };
+            if wrap.buttons(ui, &[label], Kind_::Outlined).is_some() {
+                close = true;
+                let (id, favorite) = (book.id, !book.favorite);
+                self.change_book(move || core::set_favorite(id, favorite));
+            }
             if here {
                 let label = match book.remote {
                     true => "Remove download",
@@ -401,6 +412,7 @@ impl App {
                 app.say(e);
             }
             app.library.load();
+            app.sync_in(3.0);
         });
     }
 

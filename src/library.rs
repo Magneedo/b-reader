@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::book::{self, Book};
 use crate::comic::{self, Comic};
 use crate::db::{self, db, view};
-use crate::{jobs, net, pages};
+use crate::{jobs, net, pages, sync};
 
 /// A book as the library shows it.
 #[derive(Clone)]
@@ -28,6 +28,7 @@ pub struct Row {
     pub progress: f64,
     pub opened: i64,
     pub finished: bool,
+    pub favorite: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
@@ -37,6 +38,7 @@ pub enum Show {
     Reading,
     Offline,
     Finished,
+    Favorites,
 }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
@@ -68,6 +70,7 @@ pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
         Show::Offline => "path IS NOT NULL",
         Show::Reading => "opened > 0 AND progress < 0.99 AND NOT finished",
         Show::Finished => "finished",
+        Show::Favorites => "favorite",
     });
     let query = db::fts_query(q);
     if !query.is_empty() {
@@ -86,7 +89,7 @@ pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
     };
     let view = view();
     let mut stmt = view.prepare_cached(&format!(
-        "SELECT id, title, author, series, description, path, remote IS NOT NULL, progress, opened, finished
+        "SELECT id, title, author, series, description, path, remote IS NOT NULL, progress, opened, finished, favorite
          FROM books WHERE {filter} ORDER BY {order}"
     ))?;
     let values = (!query.is_empty()).then_some(query);
@@ -103,6 +106,7 @@ pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
             progress: r.get(7)?,
             opened: r.get(8)?,
             finished: r.get(9)?,
+            favorite: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -258,6 +262,12 @@ pub fn set_finished(id: i64, finished: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn set_favorite(id: i64, favorite: bool) -> Result<()> {
+    let sql = "UPDATE books SET favorite = ? WHERE id = ?";
+    db().execute(sql, params![favorite, id])?;
+    Ok(())
+}
+
 pub fn set_position(id: i64, position: &Value, progress: f64) -> Result<()> {
     db().prepare_cached("UPDATE books SET position = ?, progress = ? WHERE id = ?")?
         .execute(params![position.to_string(), progress, id])?;
@@ -282,11 +292,10 @@ pub struct Opened {
 
 /// Opens a book in the engine for its format.
 pub fn open(id: i64) -> Result<Opened> {
-    let (path, position, title): (Option<String>, Option<String>, String) = view().query_row(
-        "SELECT path, position, title FROM books WHERE id = ?",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    let (path, title): (Option<String>, String) =
+        view().query_row("SELECT path, title FROM books WHERE id = ?", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
     let path = db::from_stored(&path.context("the book is not downloaded")?);
     if !path.exists() {
         bail!("the file is gone: {}", path.display());
@@ -309,6 +318,12 @@ pub fn open(id: i64) -> Result<Opened> {
     } else {
         Engine::Pages(pages::open(&path)?, None)
     };
+    if let Engine::Flow(book) = &engine {
+        // A place that cannot be found is no reason to keep a book shut.
+        let _ = sync::settle(&format!("b{id}"), &book.text());
+    }
+    let sql = "SELECT position FROM books WHERE id = ?";
+    let position: Option<String> = view().query_row(sql, [id], |r| r.get(0))?;
     jobs::run(jobs::Kind::Action, move || {
         let sql = "UPDATE books SET opened = ? WHERE id = ?";
         let _ = db().execute(sql, params![db::now(), id]);

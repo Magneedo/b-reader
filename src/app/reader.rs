@@ -68,6 +68,9 @@ pub struct Common {
     /// has moved since: the button goes once a few pages are read.
     pub back: Option<String>,
     pub since: u32,
+    /// The place is this reader's own: a book that was only opened and closed
+    /// keeps the one it had, which another device may have moved on.
+    pub touched: bool,
     /// When to keep the place.
     pub save_at: Option<f64>,
     actions: Vec<Do>,
@@ -131,27 +134,35 @@ impl Common {
             sheet: None,
             back: None,
             since: 0,
+            touched: false,
             save_at: None,
             actions: vec![],
         }
     }
 
+    fn untouched(&self) -> bool {
+        !self.touched && self.sheet.is_none()
+    }
+
     pub fn moved(&mut self, ui: &Ui) {
+        self.touched = true;
         self.save_at = Some(ui.now + 0.6);
     }
 
     /// Keeps a place in a book.
     pub fn save(&mut self, place: Value, progress: f32) {
         self.save_at = None;
+        if !self.touched {
+            return;
+        }
         let Some(id) = self.doc.strip_prefix('b').and_then(|id| id.parse().ok()) else {
             return;
         };
         write(
             move || core::set_position(id, &place, progress as f64),
-            |app, result| {
-                if let Err(e) = result {
-                    app.say(format!("Place not saved: {e}"));
-                }
+            |app, result| match result {
+                Ok(()) => app.sync_in(60.0),
+                Err(e) => app.say(format!("Place not saved: {e}")),
             },
         );
     }
@@ -170,6 +181,7 @@ impl Common {
             Err(e) => return app.say(format!("Not kept: {e}")),
         }
         export();
+        app.sync_in(3.0);
     }
 
     fn change_mark(&mut self, app: &mut App, id: i64, change: impl FnOnce(&mut Mark)) {
@@ -179,6 +191,7 @@ impl Common {
                 app.say(format!("Not kept: {e}"));
             }
             export();
+            app.sync_in(3.0);
         }
     }
 
@@ -188,6 +201,7 @@ impl Common {
         }
         self.marks.retain(|m| m.id != id);
         export();
+        app.sync_in(3.0);
     }
 
     /// A mark with a note is asked about first: the note goes with it.
@@ -774,6 +788,11 @@ impl App {
     }
 
     pub fn open_book(&mut self, id: i64, place: Option<Value>) {
+        self.open_as(id, place, false);
+    }
+
+    /// `again`: only if it is still open, and nobody read on.
+    fn open_as(&mut self, id: i64, place: Option<Value>, again: bool) {
         action(
             move || core::open(id),
             move |app, result| {
@@ -781,8 +800,13 @@ impl App {
                     Ok(opened) => opened,
                     Err(e) => return app.say(e),
                 };
+                let touched = place.is_some() || opened.position.is_null();
                 let place = place.unwrap_or(opened.position);
                 let doc = format!("b{}", opened.id);
+                let same = |r: &Reader| r.common.doc == doc && r.common.untouched();
+                if again && !app.reader.as_ref().is_some_and(same) {
+                    return;
+                }
                 app.reader = Some(match opened.engine {
                     core::Engine::Flow(book) => {
                         let common = Common::new(doc, opened.title, book.outline.toc.clone());
@@ -810,8 +834,33 @@ impl App {
                         ))),
                     },
                 });
+                if let Some(reader) = &mut app.reader {
+                    reader.common.touched = touched;
+                }
+                if !again {
+                    app.sync_in(0.0);
+                }
             },
         );
+    }
+
+    /// Shows what other devices did to the open book or article.
+    pub(super) fn refresh_reader(&mut self, changed: &[String]) {
+        let Some(mut reader) = self.reader.take() else {
+            return;
+        };
+        let Reader { common, view } = &mut reader;
+        if changed.contains(&common.doc) {
+            match view {
+                View::Flow(flow) => flow.settle(common),
+                View::Pages(_) => common.marks = core::marks(Some(&common.doc)).unwrap_or_default(),
+            }
+            let id = common.doc.strip_prefix('b').and_then(|id| id.parse().ok());
+            if let Some(id) = id.filter(|_| common.untouched()) {
+                self.open_as(id, None, true);
+            }
+        }
+        self.reader = Some(reader);
     }
 
     pub fn open_article(&mut self, rows: Vec<crate::feeds::Row>, index: usize) {

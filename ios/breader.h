@@ -34,6 +34,7 @@ void br_news(void);
 void br_open(const char *paths);
 /// The app is put aside and may never come back.
 void br_close(void);
+void br_send(void);
 /// Whether the top of the screen is light.
 bool br_light(void);
 

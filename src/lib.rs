@@ -25,5 +25,6 @@ pub mod net;
 pub mod opds;
 pub mod pages;
 pub mod readable;
+pub mod sync;
 pub mod ui;
 pub mod zip;

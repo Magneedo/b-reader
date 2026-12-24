@@ -109,7 +109,12 @@ impl Paged {
             run: RUNS.fetch_add(1, Ordering::Relaxed),
             source,
             count,
-            page: number(place, "p").min(count.max(1) - 1),
+            page: match (&place["p"], place["far"]["all"].as_f64()) {
+                // Kept by a program that counts no pages.
+                (Value::Null, Some(all)) => (all * count.max(1) as f64) as usize,
+                _ => number(place, "p"),
+            }
+            .min(count.max(1) - 1),
             right_to_left: place["rtl"].as_bool().unwrap_or(false),
             sizes: vec![None; count],
             zoom: 1.0,
@@ -153,6 +158,11 @@ impl Paged {
     pub fn book(doc: Doc, place: &Value, book: &Book) -> Paged {
         let mut paged = Paged::doc(doc, place);
         if place["p"].is_null() {
+            let place = if place["far"]["c"].is_null() {
+                place
+            } else {
+                &place["far"]
+            };
             paged.page = number(place, "c").min(paged.count - 1);
         }
         let right_to_left = place["rtl"].as_bool();

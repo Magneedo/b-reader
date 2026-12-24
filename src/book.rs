@@ -39,7 +39,7 @@ pub struct Outline {
     pub lens: Vec<usize>,
     /// EPUB: the files in reading order, and the first chapter of each.
     pub files: Vec<String>,
-    firsts: Vec<usize>,
+    pub firsts: Vec<usize>,
     /// Its files are pages of a set size, and may turn from right to left.
     #[serde(default)]
     pub fixed: bool,
@@ -164,6 +164,15 @@ pub fn reopen(path: &Path, outline: Outline) -> Result<Book> {
 }
 
 impl Book {
+    /// The text, for finding places in it.
+    pub fn text(&self) -> crate::sync::Text<'_> {
+        crate::sync::Text {
+            lens: &self.outline.lens,
+            firsts: &self.outline.firsts,
+            chapter: Box::new(|c| self.chapter(c)),
+        }
+    }
+
     /// Whether the outline is worth keeping for the next opening.
     pub fn is_epub(&self) -> bool {
         matches!(self.source, Source::Epub { .. })

@@ -16,8 +16,9 @@ use super::*;
 use crate::book::{self, Book};
 use crate::feeds::{self as core, Row};
 use crate::image::{self, Fit};
-use crate::library::Mark;
+use crate::library::{self, Mark};
 use crate::markup::{self, Block, Chapter, Kind as BlockKind, Span};
+use crate::sync;
 
 /// A place in a chapter: block, and byte in its text.
 type Loc = (usize, usize);
@@ -319,6 +320,7 @@ impl Flow {
         self.source = Arc::new(Source::Article(Arc::new(chapter)));
         self.sizes.clear();
         self.open(0, (0, 0));
+        self.settle(common);
     }
 
     fn step(&mut self, app: &mut App, common: &mut Common, by: isize) {
@@ -923,11 +925,42 @@ impl Flow {
         parts.join("  ·  ")
     }
 
+    fn words(&self) -> sync::Text<'_> {
+        match &*self.source {
+            Source::Book(book) => book.text(),
+            source => sync::Text {
+                lens: &self.lens,
+                firsts: &[],
+                chapter: Box::new(move |_| match source {
+                    Source::Article(chapter) => Some(chapter.clone()),
+                    _ => None,
+                }),
+            },
+        }
+    }
+
+    /// A place as it is kept, with what other programs find it by.
+    fn spot(&self, (b, at): Loc) -> Value {
+        let o = units(&self.text(b), at);
+        let mut place = match &self.chapter {
+            Some(chapter) => self.words().spot(chapter, self.c, b, o),
+            None => json!({}),
+        };
+        for (name, value) in [("c", self.c), ("b", b), ("o", o)] {
+            place[name] = value.into();
+        }
+        place
+    }
+
+    /// Takes over marks that other devices made.
+    pub fn settle(&self, common: &mut Common) {
+        let _ = sync::settle(&common.doc, &self.words());
+        common.marks = library::marks(Some(&common.doc)).unwrap_or_default();
+    }
+
     pub fn save(&mut self, app: &App, ui: &Ui, common: &mut Common) {
         if self.placed {
-            let o = units(&self.text(self.at.0), self.at.1);
-            let place = json!({"c": self.c, "b": self.at.0, "o": o});
-            common.save(place, self.progress(app, ui));
+            common.save(self.spot(self.at), self.progress(app, ui));
         }
     }
 
@@ -1001,7 +1034,8 @@ impl Flow {
             self.title(common),
             self.progress(app, ui) * 100.0
         );
-        let place = json!({"c": self.c, "b": self.at.0, "o": units(&text, at), "label": label});
+        let mut place = self.spot((self.at.0, at));
+        place["label"] = label.into();
         let text: String = text[at..].chars().take(120).collect();
         common.add_mark(app, true, place, &text, "");
         app.say("Bookmarked");
@@ -1014,15 +1048,11 @@ impl Flow {
         self.selection = Some((from, to));
         let text = self.selected();
         self.selection = None;
-        let place = json!({
-            "c": self.c,
-            "b": from.0,
-            "o": units(&self.text(from.0), from.1),
-            "eb": to.0,
-            "eo": units(&self.text(to.0), to.1),
-            "label": self.title(common),
-            "color": app.prefs.highlight,
-        });
+        let mut place = self.spot(from);
+        place["eb"] = to.0.into();
+        place["eo"] = units(&self.text(to.0), to.1).into();
+        place["label"] = self.title(common).into();
+        place["color"] = app.prefs.highlight.clone().into();
         common.add_mark(app, false, place, &text, note);
     }
 
