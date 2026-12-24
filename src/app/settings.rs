@@ -128,7 +128,10 @@ impl App {
             host(url),
             match (&self.sync.error, when) {
                 (Some(e), _) => format!("Not synced: {e}. Changes are kept and sent later."),
-                (None, Some(when)) => format!("Synced {} ago.", super::feeds::ago(when)),
+                (None, Some(when)) => match super::feeds::ago(when) {
+                    now if now == "0m" => "Synced just now.".into(),
+                    ago => format!("Last synced: {ago}."),
+                },
                 _ => String::new(),
             }
         );

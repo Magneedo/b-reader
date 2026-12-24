@@ -784,7 +784,13 @@ impl App {
 
     /// Loads the library again once the place just left was written.
     fn library_later(&mut self) {
-        write(|| (), |app, ()| app.library.load());
+        write(
+            || (),
+            |app, ()| {
+                app.library.load();
+                app.sync_in(0.0);
+            },
+        );
     }
 
     pub fn open_book(&mut self, id: i64, place: Option<Value>) {
