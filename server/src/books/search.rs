@@ -1,20 +1,23 @@
-//! Search by fields: the form, what it asks for, and names to choose from.
+//! What an address of the library asks for, the form to search by fields, and
+//! names to choose from.
 
 use anyhow::{Result, bail};
 use rusqlite::types::Value;
 use serde_json::json;
 
-use super::library::{self, Column, Group, plain};
-use super::{Books, Db, Me, languages, shelves};
+use super::library::{self, Column, GROUPS, Group, plain};
+use super::pages::{Look, page, title};
+use super::{Books, Me, languages, shelves};
 use crate::add;
-use crate::html::esc;
 use crate::http::{Req, Res, Status};
-use crate::util;
+use crate::web::{field, select};
 
 /// What the form asks for, as a condition with its values.
 pub struct Asked {
     pub filter: String,
     pub args: Vec<(String, Value)>,
+    /// Those the reader archived count too.
+    pub archived: bool,
 }
 
 /// Fields that take several names: field, words.
@@ -34,31 +37,48 @@ impl Asked {
         self.args.push((name, value));
     }
 
-    /// What a request to the simple search or the form asks for.
-    pub fn by(db: &Db, req: &Req, me: &Me, kind: &str) -> Result<Asked> {
-        let columns = library::shown_columns(db, me)?;
-        if kind != "search" {
-            return Ok(Asked::read(req, me, &columns))
-                .and_then(|a| if a.is_empty() { bail!(Status(400)) } else { Ok(a) });
-        }
-        Ok(match library::words(&req.arg("query").unwrap_or_default()) {
-            Some(words) => {
-                Asked { filter: library::found(&columns), args: vec![(":words".into(), Value::Text(words))] }
+    pub fn read(look: &Look, me: &Me, columns: &[Column]) -> Result<Asked> {
+        let mut asked = Asked { filter: "1".into(), args: vec![], archived: false };
+        let get = |name: &str| Some(look.get(name)).filter(|v| !v.is_empty()).map(str::to_string);
+        if let Some(q) = get("q") {
+            asked.archived = true;
+            match library::words(&q) {
+                Some(words) => {
+                    asked.filter = library::found(columns);
+                    asked.args.push((":words".into(), Value::Text(words)));
+                }
+                None => asked.filter = "0".into(),
             }
-            None => Asked { filter: "0".into(), args: vec![] },
-        })
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.filter == "1"
-    }
-
-    pub fn read(req: &Req, me: &Me, columns: &[Column]) -> Asked {
-        let mut asked = Asked { filter: "1".into(), args: vec![] };
-        let all = req.args();
-        let get = |name: &str| {
-            all.iter().find(|a| a.0 == name).map(|a| a.1.trim()).filter(|v| !v.is_empty()).map(str::to_string)
+        }
+        if let Some(id) = get("shelf") {
+            asked.put("h.shelf = :v", Value::Integer(super::number(&id)?));
+        }
+        for g in &GROUPS {
+            if let Some(id) = get(&format!("by_{}", g.key)) {
+                match id.as_str() {
+                    "-1" => asked.filter += &format!(" AND {}", g.books("-1")),
+                    _ => asked.put(&g.books(&id).replace(":x", ":v"), Value::Text(id)),
+                }
+            }
+        }
+        let guest = me.user.guest() || me.account.is_none();
+        let more = match look.get("show") {
+            "" => String::new(),
+            _ if guest => bail!(Status(403)),
+            "finished" => library::finished(me),
+            "reading" => format!("{} AND NOT {}", library::has("place"), library::finished(me)),
+            "unread" => format!("NOT {} AND NOT {}", library::has("place"), library::finished(me)),
+            "favorites" => library::has("favorite"),
+            "downloaded" => "b.id IN (SELECT book_id FROM downloads WHERE user_id = :me)".into(),
+            "archived" => {
+                asked.archived = true;
+                "b.id IN (SELECT book_id FROM archived_book WHERE user_id = :me AND is_archived = 1)".into()
+            }
+            _ => bail!(Status(404)),
         };
+        if !more.is_empty() {
+            asked.filter += &format!(" AND {more}");
+        }
         let text = |t: String| Value::Text(plain(&t));
         let any = |names: &str, link: &str, to: &str| {
             format!(
@@ -187,77 +207,88 @@ impl Asked {
                 }
             }
         }
-        asked
+        Ok(asked)
     }
+}
+
+/// The names of all fields one can search by, with their words.
+pub fn words(me: &Me, columns: &[Column]) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = [
+        ("title", "Title"),
+        ("authors", "Author"),
+        ("publisher", "Publisher"),
+        ("comments", "Description"),
+        ("publishstart", "Published from"),
+        ("publishend", "Published until"),
+        ("rating_from", "Rated at least"),
+        ("rating_to", "Rated at most"),
+    ]
+    .map(|(n, w)| (n.to_string(), w.to_string()))
+    .to_vec();
+    for (name, words) in LISTS {
+        all.push((name.into(), words.into()));
+        all.push((format!("without_{name}"), format!("Without {}", words.to_lowercase())));
+    }
+    if !me.user.guest() {
+        all.push(("read_status".into(), "Finished".into()));
+    }
+    for c in columns {
+        match c.kind.as_str() {
+            "datetime" | "int" | "float" => {
+                all.push((format!("column_{}_from", c.id), format!("{}, from", c.name)));
+                all.push((format!("column_{}_to", c.id), format!("{}, to", c.name)));
+            }
+            _ => all.push((format!("column_{}", c.id), c.name.clone())),
+        }
+    }
+    all
 }
 
 impl Books {
     /// The form; what was asked before is still in it.
-    pub fn advanced(&self, db: &Db, req: &Req, me: &Me, columns: &[Column]) -> Result<Res> {
-        let all = req.args();
-        let get = |name: &str| all.iter().find(|a| a.0 == name).map_or("", |a| a.1.trim());
-        let field = |name: &str, words: &str, more: &str| {
-            format!(
-                "<label><span>{}</span><input name=\"{name}\" value=\"{}\"{more}></label>",
-                esc(words),
-                esc(get(name))
-            )
-        };
-        let choice = |name: &str, words: &str, options: &[(&str, &str)]| {
-            let mut out = format!(
-                "<label><span>{}</span><select name=\"{name}\"><option value=\"\">Any</option>",
-                esc(words)
-            );
-            for (value, words) in options {
-                let on = if get(name) == *value { " selected" } else { "" };
-                add!(out, "<option value=\"{}\"{on}>{}</option>", esc(value), esc(words));
-            }
-            out + "</select></label>"
-        };
-        let day = " type=\"date\"";
-        let mut out = String::from(
-            "<h1>Search by fields</h1><form class=\"card\" action=\"/advsearch/stored\"><div class=\"fields\">",
-        );
-        out += &field("title", "Title", "");
-        out += &field("authors", "Author", " data-names=\"authors\"");
-        out += &field("publisher", "Publisher", " data-names=\"publishers\"");
-        out += &field("comments", "Description", "");
-        for (name, words) in LISTS {
-            let more = format!(" data-names=\"{name}\" data-many");
-            out += &field(name, words, &more);
-            out += &field(&format!("without_{name}"), &format!("Without {}", words.to_lowercase()), &more);
-        }
-        out += &field("publishstart", "Published from", day);
-        out += &field("publishend", "Published until", day);
+    pub fn fields(&self, req: &Req, me: &Me) -> Result<Res> {
+        let look = Look::of(req);
+        let columns = library::shown_columns(&*self.db()?, me)?;
+        let mut out = title("Search by fields", "") + "<form action=\"/library\"><div class=\"fields\">";
+        let mut plain = look.clone();
         let stars: Vec<(String, String)> =
             (1..=5).map(|n| (n.to_string(), format!("{n} star{}", if n == 1 { "" } else { "s" }))).collect();
-        let stars: Vec<(&str, &str)> = stars.iter().map(|s| (s.0.as_str(), s.1.as_str())).collect();
-        out += &choice("rating_from", "Rated at least", &stars);
-        out += &choice("rating_to", "Rated at most", &stars);
-        if !me.user.guest() {
-            out += &choice("read_status", "Read", &[("True", "Yes"), ("False", "No")]);
-        }
-        for c in columns {
-            let (id, name) = (format!("column_{}", c.id), &c.name);
-            match c.kind.as_str() {
-                "datetime" | "int" | "float" => {
-                    let more = if c.kind == "datetime" { day } else { " type=\"number\" step=\"any\"" };
-                    out += &field(&format!("{id}_from"), &format!("{name}, from"), more);
-                    out += &field(&format!("{id}_to"), &format!("{name}, to"), more);
-                }
-                "bool" => out += &choice(&id, name, &[("1", "Yes"), ("0", "No"), ("none", "Not set")]),
-                "rating" => out += &choice(&id, name, &stars),
-                "enumeration" => {
-                    let all: Vec<(&str, &str)> = c.choices().into_iter().map(|v| (v, v)).collect();
-                    out += &choice(&id, name, &all);
-                }
-                _ => out += &field(&id, name, ""),
+        let pairs = |all: &[(&str, &str)]| all.iter().map(|(v, w)| (v.to_string(), w.to_string())).collect();
+        for (name, words) in self::words(me, &columns) {
+            plain.0.retain(|a| a.0 != name);
+            let column = name.strip_prefix("column_").and_then(|n| n.split('_').next());
+            let column = columns.iter().find(|c| Some(c.id.to_string().as_str()) == column);
+            let list = name.strip_prefix("without_").unwrap_or(&name);
+            let mut choices: Vec<(String, String)> = match (column.map(|c| c.kind.as_str()), &*name) {
+                (Some("rating"), _) | (_, "rating_from" | "rating_to") => stars.clone(),
+                (Some("bool"), _) => pairs(&[("1", "Yes"), ("0", "No"), ("none", "Not set")]),
+                (_, "read_status") => pairs(&[("True", "Yes"), ("False", "No")]),
+                (Some("enumeration"), _) => column
+                    .map_or(vec![], |c| pairs(&c.choices().into_iter().map(|v| (v, v)).collect::<Vec<_>>())),
+                _ => vec![],
+            };
+            if !choices.is_empty() {
+                choices.insert(0, (String::new(), "Any".into()));
+                out += &select(&name, &words, look.get(&name), &choices);
+                continue;
             }
+            let more = match (column.map(|c| c.kind.as_str()), list) {
+                (Some("datetime"), _) | (_, "publishstart" | "publishend") => " type=\"date\"".into(),
+                (Some("int" | "float"), _) => " inputmode=\"decimal\"".into(),
+                (_, "authors") => " data-names=\"authors\"".into(),
+                (_, "publisher") => " data-names=\"publishers\"".into(),
+                (_, l) if LISTS.iter().any(|x| x.0 == l) => format!(" data-names=\"{l}\" data-many"),
+                _ => String::new(),
+            };
+            out += &field(&name, &words, look.get(&name), &more);
         }
-        out += "</div><p class=\"row\"><button class=\"main\">Search</button>\
-                <a class=\"button plain\" href=\"/advsearch\">Clear</a></p>\
-                <p class=\"muted\">Separate several names with commas.</p></form>";
-        self.page(db, req, me, "Search by fields", "advsearch", &out)
+        add!(
+            out,
+            "</div>{}<p class=\"dim\">Separate several names with commas.</p><p class=\"row\">\
+             <button class=\"main\">Search</button><a class=\"button\" href=\"/library/fields\">Clear</a></p></form>",
+            plain.hidden(&[])
+        );
+        Ok(page(me, "Search by fields", &format!("<div class=\"page\">{out}</div>")))
     }
 
     /// Names that contain what somebody types: [{"name": "Jane Austen"}, …]
@@ -297,11 +328,4 @@ impl Books {
         names.truncate(20);
         Ok(Res::json(&names.iter().map(|n| json!({"name": n})).collect()))
     }
-}
-
-/// The query of a search without its own way back.
-pub fn without(query: &str, name: &str) -> String {
-    let rest = util::pairs(query).into_iter().filter(|p| p.0 != name);
-    let all: Vec<String> = rest.map(|p| format!("{}={}", util::encode(&p.0), util::encode(&p.1))).collect();
-    all.join("&")
 }

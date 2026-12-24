@@ -6,13 +6,13 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::library::{self, ALL, Book, ORDERS, What, moment, now, stamp};
-use super::pages::{self, button, cover, grid, say};
-use super::search::{Asked, without};
-use super::{Books, Db, Me, number, people, uuid4};
+use super::library::{self, ORDERS, What, moment, now, stamp};
+use super::pages::{self, page, title};
+use super::{Books, Me, people, uuid4};
 use crate::add;
 use crate::html::esc;
 use crate::http::{Req, Res, Status};
+use crate::web::{self, check, field, icon_link, said, select};
 
 #[derive(Clone, Debug, Default)]
 pub struct Shelf {
@@ -114,26 +114,6 @@ pub fn with(db: &Connection, book: i64) -> Result<HashSet<i64>> {
     Ok(stmt.query_map([book], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Adds all books of a search, or takes them away.
-fn mass(db: &Connection, me: &Me, shelf: i64, asked: &Asked, add: bool) -> Result<()> {
-    let which = format!("SELECT b.id FROM books b WHERE {} AND {}", me.scope(true), asked.filter);
-    let sql = match add {
-        true => format!(
-            "INSERT INTO book_shelf_link (book_id, \"order\", shelf, date_added)
-             SELECT b.id, (SELECT ifnull(max(\"order\"), 0) FROM book_shelf_link WHERE shelf = :shelf)
-                 + row_number() OVER (ORDER BY b.sort, b.id), :shelf, :now
-             FROM books b WHERE b.id IN ({which})
-                 AND b.id NOT IN (SELECT book_id FROM book_shelf_link WHERE shelf = :shelf AND book_id NOT NULL)"
-        ),
-        false => format!("DELETE FROM book_shelf_link WHERE shelf = :shelf AND book_id IN ({which})"),
-    };
-    let at = stamp(now());
-    let mut args: Vec<(&str, &dyn rusqlite::ToSql)> = vec![(":shelf", &shelf), (":now", &at)];
-    args.extend(asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn rusqlite::ToSql)));
-    library::rows(db, &sql, me, &args, |_| Ok(()))?;
-    touch(db, shelf)
-}
-
 pub fn remove(db: &Connection, shelf: i64, book: i64) -> Result<bool> {
     let gone = db.execute("DELETE FROM book_shelf_link WHERE shelf = ? AND book_id = ?", [shelf, book])?;
     touch(db, shelf)?;
@@ -149,150 +129,62 @@ fn touch(db: &Connection, shelf: i64) -> Result<()> {
 // ------------------------------------------------------------------ pages
 
 impl Books {
-    /// Everything below /shelf.
-    pub fn shelf(&self, req: &mut Req, me: &Me, path: &[&str]) -> Result<Res> {
-        // Shelves need an owner.
-        let member = || if me.user.guest() { Err(Status(403)) } else { Ok(()) };
-        match path {
-            [] => return self.all_shelves(req, me),
-            ["create"] => {
-                member()?;
-                return self.edit_shelf(req, me, Shelf { owner: me.user.id, ..Shelf::default() });
-            }
-            [what @ ("add" | "remove"), shelf, book] if req.is_post() => {
-                return self.put(req, me, *what == "add", number(shelf)?, number(book)?);
-            }
-            _ => {}
-        }
-        let (what, id) = match path {
-            [what @ ("edit" | "order" | "delete" | "massadd" | "massremove"), id] => (*what, number(id)?),
-            [id, ..] => ("", number(id)?),
-            _ => bail!(Status(404)),
-        };
-        let shelf = get(&*self.db()?, id)?.filter(|s| s.visible(me)).ok_or(Status(404))?;
-        if what.is_empty() {
-            return self.one_shelf(req, me, &shelf, path);
-        }
-        if !shelf.editable(me) {
-            bail!(Status(403));
-        }
-        match what {
-            "edit" | "order" => self.edit_shelf(req, me, shelf),
-            _ if !req.is_post() => bail!(Status(405)),
-            "delete" => {
-                let db = self.db()?;
-                delete(&db, &shelf)?;
-                db.commit()?;
-                Ok(say("/shelf", &format!("“{}” is gone. Its books are still here.", shelf.name)))
-            }
-            _ => {
-                let kind = req.arg("from").unwrap_or_default();
-                let db = self.db()?;
-                let asked = Asked::by(&db, req, me, &kind)?;
-                mass(&db, me, id, &asked, what == "massadd")?;
-                db.commit()?;
-                let done = if what == "massadd" { "are now on" } else { "are no longer on" };
-                let back = format!("/{kind}/stored?{}", without(&req.query, "from"));
-                Ok(say(back, &format!("These books {done} “{}”.", shelf.name)))
-            }
-        }
-    }
-
-    fn all_shelves(&self, req: &Req, me: &Me) -> Result<Res> {
+    /// All shelves this reader may see.
+    pub fn shelves(&self, me: &Me) -> Result<Res> {
         let db = self.db()?;
-        let all = all(&db, me)?;
         let sql = format!(
-            "SELECT h.shelf, count(*), b.id, min(h.\"order\") FROM book_shelf_link h
-             JOIN books b ON b.id = h.book_id WHERE {} GROUP BY h.shelf",
+            "SELECT h.shelf, count(*) FROM book_shelf_link h JOIN books b ON b.id = h.book_id WHERE {} GROUP BY 1",
             me.scope(true)
         );
-        let firsts: HashMap<i64, (i64, i64)> =
-            library::rows(&db, &sql, me, &[], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-                .into_iter()
-                .collect();
-        let ids: Vec<i64> = firsts.values().map(|f| f.1).collect();
-        let ids = serde_json::json!(ids).to_string();
-        let filter = "b.id IN (SELECT value FROM json_each(:ids))";
-        let what = What { filter, args: &[(":ids", &ids)], archived: true, ..ALL };
-        let books: HashMap<i64, Book> =
-            library::list(&db, me, &what, "b.id", -1, 0, false)?.into_iter().map(|b| (b.id, b)).collect();
-        let mut out = String::from("<div class=\"head\"><h1>Shelves</h1>");
-        if !me.user.guest() {
-            out += "<a class=\"button\" href=\"/shelf/create\">New shelf</a>";
-        }
-        out += "</div>";
+        let row = |r: &Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
+        let counts: HashMap<i64, i64> = library::rows(&db, &sql, me, &[], row)?.into_iter().collect();
+        let new = match me.user.guest() {
+            true => String::new(),
+            false => icon_link("/library/shelf/new", "add", "New shelf"),
+        };
+        let mut out = title("Shelves", &new);
+        let all = all(&db, me)?;
         if all.is_empty() {
-            out += "<p class=\"empty\">Shelves collect books for a topic, a trip or your Kobo.</p>";
-        } else {
-            out += "<ul class=\"books\">";
-            for s in &all {
-                let (count, first) = firsts.get(&s.id).copied().unwrap_or((0, 0));
-                let none = Book { title: s.name.clone(), ..Book::default() };
-                let front = cover(books.get(&first).unwrap_or(&none), "(max-width: 40rem) 45vw, 11rem", "");
-                add!(
-                    out,
-                    "<li><a href=\"/shelf/{}\">{front}<b>{}</b></a><small>{count} {}{}{}</small></li>",
-                    s.id,
-                    esc(&s.name),
-                    if count == 1 { "book" } else { "books" },
-                    if s.public { " · Public" } else { "" },
-                    if s.kobo && me.set.kobo && s.owner == me.user.id { " · Kobo" } else { "" }
-                );
-            }
-            out += "</ul>";
+            out += &web::empty("bookmarks", "Shelves collect books for a topic, a trip or your Kobo.");
         }
-        self.page(&db, req, me, "Shelves", "shelf", &out)
+        out += "<ul class=\"rows\">";
+        for s in &all {
+            let mut more = vec![pages::count(counts.get(&s.id).copied().unwrap_or(0))];
+            if s.public {
+                more.push("public".into());
+            }
+            if s.kobo && me.set.kobo && s.owner == me.user.id {
+                more.push("on the Kobo".into());
+            }
+            add!(
+                out,
+                "<li><a class=\"line\" href=\"/library?shelf={}\">{}</a><small>{}</small></li>",
+                s.id,
+                esc(&s.name),
+                more.join(" · ")
+            );
+        }
+        Ok(page(me, "Shelves", &format!("<div class=\"page\">{out}</ul></div>")))
     }
 
-    /// /shelf/<id>[/<order>[/<page>]]
-    fn one_shelf(&self, req: &Req, me: &Me, shelf: &Shelf, path: &[&str]) -> Result<Res> {
-        let order = path.get(1).copied().unwrap_or("stored");
-        let page = path.get(2).map_or(Ok(1), |n| number(n))?;
-        let sql = match order {
-            "shelfnew" => "h.date_added DESC",
-            "shelfold" => "h.date_added",
-            _ => ORDERS[..8].iter().find(|o| o.0 == order).map_or("h.\"order\"", |o| o.2),
-        };
+    pub fn delete_shelf(&self, me: &Me, id: i64) -> Result<Res> {
         let db = self.db()?;
-        // Links to books that are gone from the library only confuse.
-        db.execute(
-            "DELETE FROM book_shelf_link WHERE shelf = ? AND book_id NOT IN (SELECT id FROM books)",
-            [shelf.id],
-        )?;
+        let shelf = editable(&db, me, id)?;
+        delete(&db, &shelf)?;
         db.commit()?;
-        let what = What { join: BOOKS, filter: "h.shelf = :x", args: &[(":x", &shelf.id)], archived: true };
-        let total = library::count(&db, me, &what)?;
-        let per = me.set.per_page;
-        let pages = ((total + per - 1) / per).max(1);
-        if page < 1 || page > pages {
-            bail!(Status(404));
-        }
-        let mut books = library::list(&db, me, &what, sql, per, (page - 1) * per, false)?;
-        library::mark(&db, me, &mut books)?;
-        let mut out =
-            format!("<div class=\"head\"><h1>{} <span class=\"count\">{total}</span></h1>", esc(&shelf.name));
-        if shelf.public {
-            out += "<span class=\"tag\">Public</span>";
-        }
-        if shelf.kobo && me.set.kobo && shelf.owner == me.user.id {
-            out += "<span class=\"tag\">On the Kobo</span>";
-        }
-        if shelf.editable(me) {
-            add!(out, "<a class=\"button\" href=\"/shelf/edit/{}\">Edit shelf</a>", shelf.id);
-        }
-        out += "</div>";
-        if books.is_empty() {
-            out += "<p class=\"empty\">Nothing here yet. Put books on the shelf from their pages.</p>";
-        } else {
-            out += &grid(me, &books, &|_| String::new());
-        }
-        out += &pages::pager(page, pages, &|n| format!("/shelf/{}/{order}/{n}", shelf.id));
-        self.page(&db, req, me, &shelf.name, "shelf", &out)
+        Ok(said("/library/shelves", &format!("“{}” is gone. Its books are still here.", shelf.name)))
     }
 
     /// A new shelf, or name, rights, order and books of one there is.
-    fn edit_shelf(&self, req: &mut Req, me: &Me, mut shelf: Shelf) -> Result<Res> {
-        let new = shelf.id == 0;
+    pub fn edit_shelf(&self, req: &mut Req, me: &Me, id: i64) -> Result<Res> {
+        if me.user.guest() {
+            bail!(Status(403));
+        }
+        let mut shelf = match id {
+            0 => Shelf { owner: me.user.id, ..Shelf::default() },
+            id => editable(&*self.db()?, me, id)?,
+        };
+        let new = id == 0;
         let mut wrong = String::new();
         let mut book = req.arg("book").unwrap_or_default();
         if req.is_post() {
@@ -349,85 +241,68 @@ impl Books {
                 let to = match book.parse::<i64>() {
                     Ok(book) if library::by_id(&db, me, book)?.is_some() => {
                         add(&db, shelf.id, book)?;
-                        format!("/book/{book}")
+                        format!("/library/book/{book}")
                     }
-                    _ => format!("/shelf/{}", shelf.id),
+                    _ => format!("/library?shelf={}", shelf.id),
                 };
                 db.commit()?;
-                return Ok(say(to, &format!("“{}” is saved.", shelf.name)));
+                return Ok(said(to, &format!("“{}” is saved.", shelf.name)));
             }
         }
-        let title = if new { "New shelf" } else { "Edit shelf" };
-        let mut out = format!("<h1>{title}</h1>");
-        if !wrong.is_empty() {
-            add!(out, "<p class=\"note bad\" role=\"alert\">{wrong}</p>");
-        }
-        let on = |on: bool| if on { " checked" } else { "" };
-        add!(
-            out,
-            "<form method=\"post\" class=\"card\"><input type=\"hidden\" name=\"book\" value=\"{}\">\
-             <label><span>Name</span><input name=\"title\" value=\"{}\" required maxlength=\"200\"{}></label>",
-            esc(&book),
-            esc(&shelf.name),
-            if new { " autofocus" } else { "" }
-        );
+        let name = if new { "New shelf" } else { "Edit shelf" };
+        let more = match new {
+            true => String::new(),
+            false => {
+                let to = format!("/library/shelf/{id}/delete");
+                web::act(&to, "icon", "delete", "Delete shelf", "Delete this shelf? The books stay.")
+            }
+        };
+        let mut out = title(name, &more) + &web::wrong(&wrong);
+        add!(out, "<form method=\"post\"><input type=\"hidden\" name=\"book\" value=\"{}\">", esc(&book));
+        let focus = if new { " autofocus" } else { "" };
+        out += &field("title", "Name", &shelf.name, &format!(" required maxlength=\"200\"{focus}"));
         if me.user.may(people::PUBLIC_SHELVES) {
-            add!(
-                out,
-                "<label class=\"check\"><input type=\"checkbox\" name=\"is_public\"{}><span>Everybody can see it</span></label>",
-                on(shelf.public)
-            );
+            out += &check("is_public", "Everybody can see it", shelf.public);
         }
         if me.set.kobo && shelf.owner == me.user.id {
-            add!(
-                out,
-                "<label class=\"check\"><input type=\"checkbox\" name=\"kobo_sync\"{}><span>Show it on my Kobo</span></label>",
-                on(shelf.kobo)
-            );
+            out += &check("kobo_sync", "Show it on my Kobo", shelf.kobo);
         } else if shelf.kobo {
             out += "<input type=\"hidden\" name=\"kobo_sync\" value=\"on\">";
         }
-        let db = self.db()?;
         if !new {
-            out += &order_list(&db, me, shelf.id)?;
+            out += &order_list(&*self.db()?, me, shelf.id)?;
         }
+        let back = if new { "/library/shelves".into() } else { format!("/library?shelf={id}") };
         add!(
             out,
-            "<p class=\"row\"><button class=\"main\">Save</button><a class=\"button plain\" href=\"{}\">Cancel</a></p></form>",
-            if new { "/shelf".into() } else { format!("/shelf/{}", shelf.id) }
+            "<p class=\"row\"><button class=\"main\">Save</button><a class=\"button\" href=\"{back}\">Cancel</a></p></form>"
         );
-        if !new {
-            let ask = " data-ask=\"Delete this shelf? The books stay.\"";
-            out += &button(&format!("/shelf/delete/{}", shelf.id), "danger", ask, "Delete shelf");
-        }
-        self.page(&db, req, me, title, "shelf", &out)
+        Ok(page(me, name, &format!("<div class=\"page\">{out}</div>")))
     }
 
-    /// One book on or off a shelf.
-    fn put(&self, req: &Req, me: &Me, wanted: bool, shelf: i64, book: i64) -> Result<Res> {
-        // Scripts ask like this; people come from a form.
-        let script = req.header("x-requested-with") == Some("XMLHttpRequest");
+    /// One book on or off a shelf, from the book's page.
+    pub fn put(&self, me: &Me, wanted: bool, shelf: i64, book: i64) -> Result<Res> {
         let db = self.db()?;
-        let on = get(&db, shelf)?.filter(|s| s.visible(me));
-        let known = library::by_id(&db, me, book)?.is_some();
-        let (Some(on), true) = (on, known || !wanted) else { bail!(Status(if script { 400 } else { 404 })) };
-        if !on.editable(me) {
-            bail!(Status(403));
+        let shelf = editable(&db, me, shelf)?;
+        library::by_id(&db, me, book)?.ok_or(Status(404))?;
+        if wanted {
+            add(&db, shelf.id, book)?;
+        } else {
+            remove(&db, shelf.id, book)?;
         }
-        let done = if wanted { add(&db, shelf, book)? } else { remove(&db, shelf, book)? };
         db.commit()?;
-        if script {
-            return Ok(Res::empty(if done {
-                204
-            } else if wanted {
-                400
-            } else {
-                410
-            }));
-        }
-        // The buttons are on the book's page.
-        Ok(Res::redirect(if known { format!("/book/{book}") } else { format!("/shelf/{shelf}") }))
+        let words = if wanted { "Now on" } else { "No longer on" };
+        Ok(said(format!("/library/book/{book}"), &format!("{words} “{}”.", shelf.name)))
     }
+}
+
+/// A shelf this reader may change.
+pub fn editable(db: &Connection, me: &Me, id: i64) -> Result<Shelf> {
+    let shelf = get(db, id)?.filter(|s| s.visible(me)).ok_or(Status(404))?;
+    if !shelf.editable(me) {
+        bail!(Status(403));
+    }
+    Ok(shelf)
 }
 
 /// Whether another shelf that the same people see has this name.
@@ -448,25 +323,21 @@ fn arrange(db: &Connection, me: &Me, shelf: i64, order: &str) -> Result<()> {
     Ok(())
 }
 
-fn order_list(db: &Db, me: &Me, shelf: i64) -> Result<String> {
+fn order_list(db: &Connection, me: &Me, shelf: i64) -> Result<String> {
     let what = What { join: BOOKS, filter: "h.shelf = :x", args: &[(":x", &shelf)], archived: true };
     let books = library::list(db, me, &what, "h.\"order\"", -1, 0, false)?;
     if books.is_empty() {
         return Ok(String::new());
     }
-    let mut out = String::from(
-        "<label><span>Sort the books</span><select name=\"by\"><option value=\"\">As below</option>",
-    );
-    for (key, words, _) in &ORDERS[..8] {
-        add!(out, "<option value=\"{key}\">{words}</option>");
-    }
-    out += "</select></label><ol class=\"rows order\">";
+    let mut orders = vec![(String::new(), "As below".to_string())];
+    orders.extend(ORDERS[..8].iter().map(|o| (o.0.to_string(), o.1.to_string())));
+    let mut out = select("by", "Sort the books", "", &orders) + "<ol class=\"rows order\">";
     for (n, b) in books.iter().enumerate() {
         let (id, title) = (b.id, esc(&b.title));
         add!(
             out,
             "<li><input type=\"number\" name=\"place_{id}\" value=\"{}\" step=\"any\" aria-label=\"Place of {title}\">\
-             <span class=\"grow\"><b class=\"line\">{title}</b> <small>{}</small></span>\
+             <span class=\"grow\"><b>{title}</b> <small>{}</small></span>\
              <label class=\"check\"><input type=\"checkbox\" name=\"drop_{id}\"><span>Remove</span></label></li>",
             n + 1,
             esc(&b.by())

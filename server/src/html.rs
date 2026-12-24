@@ -1,4 +1,4 @@
-//! What all pages share: escaping, the frame around a page, the look.
+//! What all pages share: escaping, the policy, the files.
 
 use std::fmt;
 
@@ -63,68 +63,4 @@ pub fn links(files: &[(&str, &str, &[u8])]) -> String {
         }
     }
     out
-}
-
-/// A page and its frame.
-#[derive(Default)]
-pub struct Page<'a> {
-    /// The name in the corner, which leads home.
-    pub app: &'a str,
-    pub title: &'a str,
-    /// "light", "dark", or "" for the system's.
-    pub theme: &'a str,
-    /// From `links`, and what else belongs in the head.
-    pub head: &'a str,
-    pub class: &'a str,
-    /// The rest of the top bar.
-    pub bar: &'a str,
-    pub body: &'a str,
-}
-
-impl Page<'_> {
-    pub fn render(&self) -> String {
-        let mut out = String::with_capacity(self.body.len() + self.bar.len() + 1024);
-        add!(out, "<!DOCTYPE html><html lang=\"en\"");
-        if !self.theme.is_empty() {
-            add!(out, " data-theme=\"{}\"", esc(self.theme));
-        }
-        let title = match self.title {
-            "" => self.app.to_string(),
-            title => format!("{title} · {}", self.app),
-        };
-        add!(
-            out,
-            "><head><meta charset=\"utf-8\"><title>{}</title>\
-             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-             <meta name=\"referrer\" content=\"no-referrer\">{}</head><body class=\"{}\">",
-            esc(&title),
-            self.head,
-            self.class
-        );
-        if !self.app.is_empty() {
-            let (app, bar) = (esc(self.app), self.bar);
-            add!(out, "<header class=\"bar\"><a class=\"brand\" href=\"/\">{app}</a>{bar}</header>");
-        }
-        add!(out, "<main>{}</main></body></html>", self.body);
-        out
-    }
-}
-
-/// The page for a request that could not be answered.
-pub fn failure(status: u16) -> String {
-    let what = match status {
-        400 => "That request makes no sense here.",
-        403 => "You may not see this.",
-        404 => "There is nothing here.",
-        413 => "That is too large.",
-        429 => "Too many tries. Wait a little.",
-        _ => "Something went wrong.",
-    };
-    format!(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{status}</title>\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{}</head>\
-         <body><main class=\"alone\"><h1>{status}</h1><p>{what}</p>\
-         <p><a class=\"button\" href=\"/\">Start page</a></p></main></body></html>",
-        links(&SHARED[..1])
-    )
 }

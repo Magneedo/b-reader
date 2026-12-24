@@ -23,8 +23,6 @@ const FEED: &str = "application/atom+xml;profile=opds-catalog";
 const ID: &str = "urn:uuid:2853dacf-ed79-42f5-8e8a-a7bb3d1ae6a2";
 /// The most books in one answer to a search.
 const FOUND: i64 = 500;
-/// Checked for names nobody has, so that they take as long as real ones.
-const NOBODY: &str = "scrypt:32768:8:1$nobody$";
 
 /// The lists of the first page: who sees them, address, title, words.
 const ROOMS: [(i64, &str, &str, &str); 14] = [

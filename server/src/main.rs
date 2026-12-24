@@ -22,6 +22,8 @@ mod html;
 mod http;
 mod select;
 mod session;
+mod settings;
+mod sync;
 mod text;
 mod time;
 mod util;
@@ -35,12 +37,14 @@ use anyhow::{Context, Result, bail};
 
 use crate::accounts::{Accounts, Me};
 use crate::http::{App, Req, Res, Status};
+use crate::sync::{Change, Sync};
 
 /// The whole program, for its parts to find each other.
 pub struct Server {
     pub accounts: Accounts,
     pub books: Arc<books::Books>,
     pub feeds: &'static feeds::Rss,
+    pub sync: Sync,
 }
 
 static SERVER: OnceLock<Server> = OnceLock::new();
@@ -68,6 +72,7 @@ impl Server {
             }
             "i" | "api" | "f.php" => return self.feeds.serve(req),
             "kobo" | "opds" => return self.books.apps(req),
+            "sync" => return self.sync(req, parts.get(1).map_or("", String::as_str)),
             _ => {}
         }
         // A form on another site must not act for our visitors.
@@ -99,12 +104,39 @@ impl Server {
             }
             "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
             "feeds" => feeds::web::serve(req, me),
+            "settings" => settings::serve(req, me),
             // Addresses of the old programs.
             "login" => Ok(Res::redirect("/sign-in")),
             "logout" => Ok(Res::redirect("/")),
             "register" => Ok(Res::redirect("/sign-up")),
             _ => self.books.pages(req, me),
         }
+    }
+
+    /// What B-Reader's apps keep in step; `docs/sync.md` tells how.
+    fn sync(&self, req: &mut Req, what: &str) -> Result<Res> {
+        if what == "sign-in" && req.is_post() {
+            let asked = req.json()?;
+            let get = |name: &str| asked[name].as_str().unwrap_or("");
+            let me = self.accounts.check(req, get("name"), get("password"))?.ok_or(Status(401))?;
+            let token = self.accounts.new_device(&me, get("device"))?;
+            return Ok(Res::json(&serde_json::json!({"token": token})));
+        }
+        // The web reader comes with its cookie, apps with their token.
+        let me = match self.accounts.device(req)? {
+            None if req.own() => self.accounts.visitor(req)?,
+            me => me,
+        };
+        let me = me.ok_or(Status(401))?;
+        let (res, news) = self.sync.serve(&me, req)?;
+        self.books.told(&me, &news)?;
+        Ok(res)
+    }
+
+    /// Takes in what happened here, for all devices of this account.
+    pub fn apply(&self, me: &Me, changes: &[Change]) -> Result<()> {
+        let news = self.sync.apply(me, changes)?.taken;
+        self.books.told(me, &news)
     }
 
     /// Makes an account with a place on both sides, or says why not.
@@ -140,10 +172,12 @@ impl App for &'static Server {
 fn run(args: &[String]) -> Result<()> {
     let data = Path::new(args.first().context("usage: b-reader-server <data folder> [<address>]")?);
     util::step_down(data)?;
-    let books = books::Books::load(&data.join("library"), &data.join("books"), &data.join("cache"))?;
+    let own = data.join("server.db");
+    let sync = Sync::load(&own)?;
+    let books = books::Books::load(&data.join("library"), &data.join("books"), &data.join("cache"), &own)?;
     let feeds = feeds::start(&data.join("feeds"))?;
     let accounts = Accounts::load(data, &books, feeds)?;
-    let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds });
+    let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds, sync });
     let given = args.get(1).map(String::as_str);
     let usual = std::env::var_os("LISTEN_FDS").is_none().then_some("127.0.0.1:8087");
     http::run(app, given.or(usual))

@@ -161,25 +161,6 @@ pub fn guest(db: &Connection, set: &Settings) -> Result<Option<User>> {
     Ok(users(db)?.into_iter().find(User::guest))
 }
 
-/// Remembers something for a page. For guests it goes into their cookie, whose
-/// new content comes back.
-pub fn remember(db: &Connection, me: &Me, page: &str, what: &str, value: &str) -> Result<Option<String>> {
-    let mut views = me.user.views.clone();
-    if !views.is_object() {
-        views = json!({});
-    }
-    if !views[page].is_object() {
-        views[page] = json!({});
-    }
-    views[page][what] = value.into();
-    let views = views.to_string();
-    if me.user.guest() {
-        return Ok(Some(util::encode(&views)).filter(|v| v.len() < 2000));
-    }
-    db.execute("UPDATE user SET view_settings = ? WHERE id = ?", (views, me.user.id))?;
-    Ok(None)
-}
-
 // --------------------------------------------------------------- passwords
 
 /// One at a time: a check needs 32 MB.
@@ -352,18 +333,21 @@ impl Me {
             (":without", list(&user.denied_values)),
             (":with", list(&user.allowed_values)),
         ];
-        Me { user, set, values, token: String::new() }
+        Me { user, account: None, set, values, token: String::new() }
+    }
+
+    /// The same as part of an account.
+    pub fn with(mut self, account: &crate::accounts::Me) -> Me {
+        if !self.user.guest() {
+            self.values.push((":own", Value::Integer(account.id)));
+        }
+        self.account = Some(account.clone());
+        self
     }
 
     /// Everybody's guest when nobody is known: may nothing.
     pub fn nobody(set: std::sync::Arc<Settings>) -> Me {
         Me::new(User { role: GUEST, language: "all".into(), ..User::default() }, set)
-    }
-
-    /// "light", "dark" or "" for what the system says.
-    pub fn theme(&self) -> &str {
-        let chosen = self.user.view("look", "theme");
-        if matches!(chosen, "light" | "dark") { chosen } else { "" }
     }
 
     pub fn read_column(&self) -> Option<i64> {

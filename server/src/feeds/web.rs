@@ -25,3 +25,8 @@ pub fn found(_me: Option<&Me>, _words: &str, _most: i64) -> Result<String> {
 pub fn add(_name: &str, _word: &str) -> Result<Option<String>> {
     Ok(None)
 }
+
+/// Deletes the feeds of an account.
+pub fn remove(_name: &str) -> Result<()> {
+    Ok(())
+}

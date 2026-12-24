@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS session (
 CREATE INDEX IF NOT EXISTS session_account ON session (account);";
 
 /// Somebody with an account.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Me {
     pub id: i64,
     pub name: String,
@@ -67,6 +67,12 @@ impl Me {
             feeds: r.get(4)?,
             look: r.get(5)?,
         })
+    }
+
+    /// What the web app remembers under this name.
+    pub fn look(&self, key: &str) -> serde_json::Value {
+        let mut all: serde_json::Value = serde_json::from_str(&self.look).unwrap_or_default();
+        all[key].take()
     }
 }
 
@@ -111,7 +117,7 @@ impl Accounts {
         db.execute_batch(TABLES)?;
         let accounts = Accounts {
             db: Mutex::new(db),
-            keeper: Keeper::load(data)?,
+            keeper: Keeper::default(),
             known: Mutex::default(),
             code: Mutex::default(),
         };
@@ -359,6 +365,13 @@ impl Accounts {
     pub fn save(&self, me: &Me) -> Result<()> {
         let sql = "UPDATE account SET name = ?, admin = ?, books = ?, feeds = ?, look = ? WHERE id = ?";
         lock(&self.db).execute(sql, params![me.name, me.admin, me.books, me.feeds, me.look, me.id])?;
+        Ok(())
+    }
+
+    /// Keeps something the web app should remember, like a sort order.
+    pub fn remember(&self, me: &Me, key: &str, value: impl Into<serde_json::Value>) -> Result<()> {
+        let sql = "UPDATE account SET look = json_set(look, '$.' || ?, json(?)) WHERE id = ?";
+        lock(&self.db).execute(sql, params![key, value.into().to_string(), me.id])?;
         Ok(())
     }
 

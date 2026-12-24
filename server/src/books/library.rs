@@ -63,6 +63,10 @@ pub struct Book {
     // From `mark`.
     pub read: i64,
     pub archived: bool,
+    pub favorite: bool,
+    /// How far this reader is, 0 to 1, and when they last had it open (ms).
+    pub place: Option<f64>,
+    pub opened: i64,
 }
 
 /// Which books: more tables, a condition, its values.
@@ -319,17 +323,6 @@ impl Group {
     }
 }
 
-/// The first book of every series.
-pub fn firsts(db: &Connection, me: &Me) -> Result<HashMap<i64, Book>> {
-    let filter = format!(
-        "b.id IN (SELECT id FROM (SELECT b.id, min(b.series_index) FROM books b
-         JOIN books_series_link l ON l.book = b.id WHERE {} GROUP BY l.series))",
-        me.scope(false)
-    );
-    let all = list(db, me, &What { filter: &filter, ..ALL }, "b.id", -1, 0, false)?;
-    Ok(all.into_iter().filter_map(|b| Some((b.series.as_ref()?.id, b))).collect())
-}
-
 /// The condition for books that fit all words somewhere: title, authors,
 /// series, tags, publisher or a text column. The words come as `:words`.
 pub fn found(columns: &[Column]) -> String {
@@ -412,6 +405,11 @@ fn book(r: &Row, full: bool) -> rusqlite::Result<Book> {
 }
 
 impl Book {
+    /// The name of this book for all devices.
+    pub fn doc(&self) -> String {
+        format!("book:{}", self.uuid.to_lowercase())
+    }
+
     /// The authors in the order of `author_sort`; those it does not name last.
     pub fn ordered(&self) -> Vec<&Named> {
         let mut left: Vec<&Named> = self.authors.iter().collect();
@@ -479,11 +477,38 @@ pub fn mark(db: &Connection, me: &Me, books: &mut [Book]) -> Result<()> {
     )?
     .into_iter()
     .collect();
-    for b in books {
+    for b in books.iter_mut() {
         b.read = read.get(&b.id).copied().unwrap_or(0);
         b.archived = archived.contains(&b.id);
     }
+    if me.account.is_none() || me.user.guest() {
+        return Ok(());
+    }
+    let sql = "SELECT value ->> 'all', at FROM own.sync
+               WHERE me = :own AND doc = :doc AND kind = :kind AND id = '' AND value NOT NULL";
+    for b in books {
+        let doc = b.doc();
+        let get = |kind: &str| {
+            let row = |r: &Row| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, i64>(1)?));
+            rows(db, sql, me, &[(":doc", &doc), (":kind", &kind)], row).map(|all| all.first().copied())
+        };
+        let (place, opened) = (get("place")?, get("opened")?);
+        b.place = place.map(|p| p.0.unwrap_or(0.0));
+        b.opened = place.map_or(0, |p| p.1).max(opened.map_or(0, |p| p.1));
+        b.favorite = get("favorite")?.is_some();
+    }
     Ok(())
+}
+
+/// Books this account had open, `r.at` is when; for lists that ask for it.
+pub const OPENED: &str = "LEFT JOIN (SELECT substr(doc, 6) AS uuid, max(at) AS at FROM own.sync
+    WHERE me = :own AND kind IN ('place', 'opened') AND value NOT NULL GROUP BY doc) r ON r.uuid = b.uuid";
+
+/// The condition for books with something of this kind in the account.
+pub fn has(kind: &str) -> String {
+    format!(
+        "b.uuid IN (SELECT substr(doc, 6) FROM own.sync WHERE me = :own AND kind = '{kind}' AND value NOT NULL)"
+    )
 }
 
 fn ids(books: &[Book]) -> String {

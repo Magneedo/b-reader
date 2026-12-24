@@ -8,12 +8,12 @@ use serde_json::json;
 use super::edit::{authors, fields, line, parts};
 use super::find::{google, open_library, story};
 use super::library::{self, Book, Column};
-use super::pages::{button, cover, described, say, size, stars};
+use super::pages::{cover, described, page, size, stars, title};
 use super::people::{DELETE, EDIT, UPLOAD};
 use super::{Books, Me};
 use crate::html::esc;
 use crate::http::{Req, Res, Status, Upload};
-use crate::web::{check, field, select};
+use crate::web::{self, act, check, field, icon, icon_link, said, select};
 use crate::{add, clean, util};
 
 /// The most one upload may have.
@@ -28,7 +28,7 @@ impl Books {
         if req.is_post() {
             let form = req.form(64 << 20, &self.cache)?;
             match self.save(me, &b, &columns, &shown, &form) {
-                Ok(()) => return Ok(say(format!("/book/{id}"), "Saved.")),
+                Ok(()) => return Ok(said(format!("/library/book/{id}"), "Saved.")),
                 Err(e) => wrong = format!("!Not saved: {e:#}."),
             }
             // What was typed stays.
@@ -39,12 +39,11 @@ impl Books {
             }
             shown.push(("cover_url".into(), form.get("cover_url").into()));
         }
-        self.edit_page(req, me, &b, &columns, &shown, &wrong)
+        self.edit_page(me, &b, &columns, &shown, &wrong)
     }
 
-    pub fn edit_page(
+    fn edit_page(
         &self,
-        req: &Req,
         me: &Me,
         b: &Book,
         columns: &[(Column, Vec<Value>)],
@@ -53,22 +52,22 @@ impl Books {
     ) -> Result<Res> {
         let id = b.id;
         let get = |name: &str| shown.iter().find(|s| s.0 == name).map_or("", |s| s.1.as_str());
-        let mut out = format!(
-            "<div class=\"head\"><h1>Edit book</h1><a class=\"button\" href=\"/admin/book/{id}/find\">Find details</a></div>"
-        );
-        if !note.is_empty() {
-            let (class, words) = note.strip_prefix('!').map_or(("note", note), |n| ("note bad", n));
-            add!(out, "<p class=\"{class}\" role=\"status\">{}</p>", esc(words));
+        let more = icon_link(&format!("/library/book/{id}/find"), "travel-explore", "Find details");
+        let mut out = title("Edit book", &more);
+        match note.strip_prefix('!') {
+            Some(wrong) => out += &web::wrong(wrong),
+            None if note.is_empty() => {}
+            None => add!(out, "<p class=\"box\" role=\"status\">{}</p>", esc(note)),
         }
         add!(
             out,
-            "<form method=\"post\" action=\"/admin/book/{id}\" enctype=\"multipart/form-data\" class=\"book\">\
+            "<form method=\"post\" action=\"/library/book/{id}/edit\" enctype=\"multipart/form-data\" class=\"book\">\
              <div class=\"front\">"
         );
         let address = get("cover_url");
         out += &match address.starts_with("https://") {
             true => format!("<img src=\"{}\" width=\"360\" height=\"540\" alt=\"New cover\">", esc(address)),
-            false => cover(b, "(max-width: 40rem) 60vw, 17rem", ""),
+            false => cover(b, "lg", ""),
         };
         if me.user.may(UPLOAD) {
             out += "<label><span>New cover</span><input type=\"file\" name=\"cover\" accept=\"image/jpeg,image/png,image/webp,image/bmp\"></label>";
@@ -140,12 +139,12 @@ impl Books {
         add!(
             out,
             "</div><p class=\"row\"><button class=\"main\">Save</button>\
-             <a class=\"button plain\" href=\"/book/{id}\">Cancel</a></p></div></form>"
+             <a class=\"button\" href=\"/library/book/{id}\">Cancel</a></p></div></form>"
         );
 
         // The files.
         let may = |role: i64| me.user.may(role);
-        out += "<section class=\"card\"><h2>Files</h2>";
+        out += "<section class=\"box\"><h2>Files</h2>";
         if !b.formats.is_empty() {
             out += "<ul class=\"rows\">";
         }
@@ -153,12 +152,13 @@ impl Books {
             let (kind, small) = (esc(&f.kind), util::encode(&f.kind.to_lowercase()));
             add!(
                 out,
-                "<li><span class=\"grow\"><a href=\"/download/{id}/{small}\" download>{kind}</a> <small>{}</small></span>",
+                "<li><a href=\"/download/{id}/{small}\" download>{kind} <small>{}</small></a>",
                 size(f.size)
             );
             if may(DELETE) {
-                let ask = format!(" data-ask=\"Delete the {kind}?\"");
-                out += &button(&format!("/delete/{id}/{small}"), "plain danger", &ask, "Delete");
+                let (to, words) =
+                    (format!("/library/book/{id}/delete/{small}"), format!("Delete the {}", f.kind));
+                out += &act(&to, "icon", "delete", &words, &format!("{words}?"));
             }
             out += "</li>";
         }
@@ -166,12 +166,12 @@ impl Books {
             out += "</ul>";
         }
         if b.format("EPUB").is_some() && b.format("KEPUB").is_none() {
-            out += &button(&format!("/admin/book/convert/{id}"), "", "", "Make a KEPUB for Kobos");
+            out += &act(&format!("/library/book/{id}/convert"), "", "", "Make a KEPUB for Kobos", "");
         }
         if may(UPLOAD) && me.set.uploading {
             add!(
                 out,
-                "<form method=\"post\" action=\"/upload\" enctype=\"multipart/form-data\" class=\"row\" data-upload>\
+                "<form method=\"post\" action=\"/library/add\" enctype=\"multipart/form-data\" data-upload>\
                  <input type=\"hidden\" name=\"book_id\" value=\"{id}\">\
                  <label><span>Add a file, or a newer one</span>\
                  <input type=\"file\" name=\"btn-upload-format\" required accept=\"{}\"></label>\
@@ -180,22 +180,17 @@ impl Books {
             );
         }
         out += "</section>";
-        if may(DELETE) {
-            let ask =
-                format!(" data-ask=\"Delete “{}” with all its files? They will be gone.\"", esc(&b.title));
-            out += &button(&format!("/delete/{id}"), "danger", &ask, "Delete this book");
-        }
-        self.page(&self.db()?, req, me, &format!("Edit {}", b.title), "edit", &out)
+        Ok(page(me, &format!("Edit {}", b.title), &format!("<div class=\"page wide\">{out}</div>")))
     }
 
     /// Makes the KEPUB of a book at once.
     pub fn convert_one(&self, me: &Me, id: i64) -> Result<Res> {
         me.need(EDIT)?;
         library::by_id(&*self.db()?, me, id)?.ok_or(Status(404))?;
-        let to = format!("/admin/book/{id}");
+        let to = format!("/library/book/{id}/edit");
         Ok(match self.make_kepub(id) {
-            Ok(_) => say(to, "The KEPUB is ready."),
-            Err(e) => say(to, &format!("!No KEPUB: {e:#}.")),
+            Ok(_) => said(to, "The KEPUB is ready."),
+            Err(e) => said(to, &format!("No KEPUB: {e:#}.")),
         })
     }
 
@@ -210,8 +205,10 @@ impl Books {
         }
         edit.finish()?;
         Ok(match kind {
-            Some(kind) => say(format!("/admin/book/{id}"), &format!("The {} is gone.", kind.to_uppercase())),
-            None => say("/", &format!("“{}” is gone.", b.title)),
+            Some(kind) => {
+                said(format!("/library/book/{id}/edit"), &format!("The {} is gone.", kind.to_uppercase()))
+            }
+            None => said("/library", &format!("“{}” is gone.", b.title)),
         })
     }
 
@@ -226,15 +223,15 @@ impl Books {
         if !req.is_post() {
             let all = me.set.formats.join(", ");
             let body = format!(
-                "<h1>Add books</h1><form method=\"post\" enctype=\"multipart/form-data\" class=\"card drop\" data-upload>\
-                 <label><span>Files</span><input type=\"file\" name=\"btn-upload\" multiple required accept=\"{}\"></label>\
-                 <p>You can also drop them here. Title, authors and cover come from the files.</p>\
-                 <p><small>{}</small></p><progress max=\"1\" hidden></progress>\
-                 <p><button class=\"main\">Add</button></p></form>",
+                "<div class=\"page\">{}<form method=\"post\" enctype=\"multipart/form-data\" class=\"drop\" data-upload>\
+                 <label><span>Files, or drop them here</span><input type=\"file\" name=\"btn-upload\" multiple required accept=\"{}\"></label>\
+                 <p class=\"dim\">Title, authors and cover come from the files. Possible are {}.</p><progress max=\"1\" hidden></progress>\
+                 <button class=\"main\">Add</button></form></div>",
+                title("Add files", ""),
                 endings(me),
                 esc(&all)
             );
-            return self.page(&self.db()?, req, me, "Add books", "upload", &body);
+            return Ok(page(me, "Add files", &body));
         }
         let form = req.form(LARGEST, &self.cache)?;
         let files: Vec<&Upload> = form.files.iter().filter(|f| !f.name.is_empty()).collect();
@@ -254,10 +251,10 @@ impl Books {
         }
         let edits = me.user.may(super::people::EDIT);
         let to = match done.as_slice() {
-            [(id, _)] if edits => format!("/admin/book/{id}"),
-            [(id, _)] => format!("/book/{id}"),
-            [] => "/upload".into(),
-            _ => "/".into(),
+            [(id, _)] if edits => format!("/library/book/{id}/edit"),
+            [(id, _)] => format!("/library/book/{id}"),
+            [] => "/library/add".into(),
+            _ => "/library?sort=new".into(),
         };
         let mut words = match done.as_slice() {
             [] => String::new(),
@@ -265,15 +262,12 @@ impl Books {
             all => format!("{} books were added.", all.len()),
         };
         if !wrong.is_empty() {
-            words = format!("!{words} {}", util::cut(&wrong.join(" "), 700));
+            words = format!("{words} {}", util::cut(&wrong.join(" "), 280)).trim().to_string();
         }
-        let res = say(to.clone(), &words);
         // The script that shows how far it is goes there by itself.
-        if req.header("x-requested-with") == Some("XMLHttpRequest") {
-            let ready = Res::json(&json!({"location": to}));
-            return Ok(ready.cookie("note", &util::encode(&words), None));
-        }
-        Ok(res)
+        let script = req.header("x-requested-with") == Some("XMLHttpRequest");
+        let res = said(to.clone(), &words);
+        Ok(if script { res.go(&json!({"location": to})) } else { res })
     }
 }
 
@@ -306,7 +300,6 @@ impl Books {
                 }
             }
             return self.edit_page(
-                req,
                 me,
                 &b,
                 &columns,
@@ -322,9 +315,13 @@ impl Books {
             (google(&words, &me.set.google_key), other.join().unwrap_or_else(|_| bail!("stopped")))
         });
         let mut out = format!(
-            "<div class=\"head\"><h1>Find details</h1><a class=\"button plain\" href=\"/admin/book/{id}\">Back</a></div>\
-             <form class=\"row\" role=\"search\"><input class=\"grow\" type=\"search\" name=\"query\" value=\"{}\" \
-             aria-label=\"Title, author or ISBN\"><button class=\"main\">Search</button></form>",
+            "{}<form class=\"row\" role=\"search\"><label class=\"search grow\"><span class=\"off\">Title, author or ISBN</span>{}\
+             <input type=\"search\" name=\"query\" value=\"{}\"></label><button class=\"main\">Search</button></form>",
+            title(
+                "Find details",
+                &icon_link(&format!("/library/book/{id}/edit"), "close", "Back to the book")
+            ),
+            icon("search"),
             esc(&words)
         );
         let mut hits = vec![];
@@ -333,12 +330,12 @@ impl Books {
                 Ok(found) => hits.push(found),
                 Err(e) => {
                     eprintln!("<5>{place}: {e:#}");
-                    add!(out, "<p class=\"note bad\">{place} did not answer.</p>");
+                    out += &web::wrong(&format!("{place} did not answer."));
                 }
             }
         }
         if hits.iter().all(|h| h.is_empty()) {
-            out += "<p class=\"empty\">Nothing was found. Fewer words may help.</p>";
+            out += &web::empty("search", "Nothing was found. Fewer words may help.");
         }
         out += "<ul class=\"rows hits\">";
         // The best of both first.
@@ -361,14 +358,14 @@ impl Books {
                 esc(&from.join(" · ")),
                 esc(&util::cut(&clean::words(hit.get("comments")), 240))
             );
-            add!(out, "<form method=\"post\" action=\"/admin/book/{id}/find\">");
+            add!(out, "<form method=\"post\" action=\"/library/book/{id}/find\">");
             for (name, value) in hit.fields.iter().filter(|f| !f.1.is_empty()) {
                 add!(out, "<input type=\"hidden\" name=\"{name}\" value=\"{}\">", esc(value));
             }
             out += "<button>Use this</button></form></li>";
         }
         out += "</ul>";
-        self.page(&self.db()?, req, me, "Find details", "edit", &out)
+        Ok(page(me, "Find details", &format!("<div class=\"page wide\">{out}</div>")))
     }
 }
 
