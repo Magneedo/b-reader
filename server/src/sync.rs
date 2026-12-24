@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::{Accounts, Me};
 use crate::http::{Req, Res, Status};
-use crate::{db, time, util};
+use crate::{db, time};
 
 /// The longest request, and what fits into one answer.
 const BODY: u64 = 4 << 20;
