@@ -119,7 +119,7 @@ impl Books {
             eprintln!("<4>book {id}: {}: {e}", path.display());
             Status(404)
         })?;
-        super::count_download(&*self.db()?, me, id)?;
+        super::count_download(&self.db()?, me, id)?;
         if kind == "kepub" && me.set.embed {
             match self.embedded(&path, &book, &columns) {
                 Ok(new) => file = new,

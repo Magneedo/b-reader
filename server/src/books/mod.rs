@@ -501,13 +501,14 @@ pub fn number(text: &str) -> Result<i64> {
     text.parse().map_err(|_| Status(404).into())
 }
 /// Counts a download for whoever has an account.
-fn count_download(db: &Connection, me: &Me, book: i64) -> Result<()> {
+fn count_download(db: &Db, me: &Me, book: i64) -> Result<()> {
     if me.user.guest() {
         return Ok(());
     }
     let known = "SELECT 1 FROM downloads WHERE user_id = ? AND book_id = ?";
     if !db.prepare_cached(known)?.exists([me.user.id, book])? {
         db.execute("INSERT INTO downloads (book_id, user_id) VALUES (?, ?)", params![book, me.user.id])?;
+        db.commit()?;
     }
     Ok(())
 }
