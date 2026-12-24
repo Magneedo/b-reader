@@ -444,15 +444,6 @@ pub fn refill() {
     LEFT.set(WORK);
 }
 
-/// Puts a term in quotes when it needs them.
-pub fn quote(text: &str) -> String {
-    let plain = !text.is_empty() && !text.contains([' ', '"', '\'', '\\', '/', ':', '(', ')', '\t', '\n']);
-    if plain && !text.eq_ignore_ascii_case("or") && !text.starts_with(['-', '!', '#']) {
-        return text.to_string();
-    }
-    format!("\"{}\"", text.replace('"', "\\\""))
-}
-
 // ------------------------------------------------------------------- times
 
 /// "2024-03", "2024-03-01/04", "P1W" or "2024-03-01/P2D": the first and the last
@@ -640,7 +631,6 @@ mod tests {
         );
         assert_eq!(sql(&"(".repeat(6)), "refused");
         assert_eq!(sql(&"a".repeat(201)), "refused");
-        assert_eq!(quote("a\"b c"), "\"a\\\"b c\"");
     }
 
     #[test]

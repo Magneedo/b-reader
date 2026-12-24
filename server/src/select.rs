@@ -67,12 +67,6 @@ impl Dom<'_> {
         self.search(top, selector).next()
     }
 
-    /// The squeezed text of the first match, or "".
-    pub fn words(&self, top: u32, selector: &str) -> String {
-        let found = self.one(top, selector);
-        found.map_or(String::new(), |i| crate::util::squeeze(&self.text(i)))
-    }
-
     /// An attribute of the first match, or "".
     pub fn value(&self, top: u32, selector: &str, name: &str) -> &str {
         let found = self.one(top, selector).and_then(|i| self.attr(i, name));

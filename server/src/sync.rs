@@ -347,11 +347,6 @@ fn sign_in(req: &mut Req, accounts: &Accounts) -> Result<Res> {
     Ok(Res::json(&json!({ "token": token })).with("Cache-Control", "no-store"))
 }
 
-/// A new name for a mark.
-pub fn mark_id() -> String {
-    util::token(22)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

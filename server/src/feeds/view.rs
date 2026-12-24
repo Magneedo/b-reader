@@ -17,8 +17,6 @@ pub struct View {
     pub about: String,
     pub unread: i64,
     pub state: i64,
-    /// Whether the address named the state.
-    pub chosen: bool,
     pub search: String,
     pub query: Query,
     pub sort: String,
@@ -164,7 +162,6 @@ impl View {
             about,
             unread,
             state,
-            chosen,
             query: self::search(site, &search, true)?,
             search,
             sort,
