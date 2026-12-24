@@ -48,14 +48,19 @@ macro_rules! add {
     }};
 }
 
+/// Changes with the content.
+pub fn version(body: &[u8]) -> String {
+    let sum =
+        body.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("{:08x}", sum as u32 ^ (sum >> 32) as u32)
+}
+
 /// The links to a page's own files. Their addresses change with their content,
 /// so browsers can keep them.
 pub fn links(files: &[(&str, &str, &[u8])]) -> String {
     let mut out = String::new();
     for (path, mime, body) in files {
-        let sum =
-            body.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
-        let to = format!("{path}?v={:08x}", sum as u32 ^ (sum >> 32) as u32);
+        let to = format!("{path}?v={}", version(body));
         if mime.starts_with("text/css") {
             add!(out, "<link rel=\"stylesheet\" href=\"{to}\">");
         } else if mime.starts_with("text/javascript") {
