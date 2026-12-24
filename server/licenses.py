@@ -34,7 +34,7 @@ def add(name, *path):
 
 
 add("B-Reader Server", "LICENSE")
-for package in sorted((packages[p] for p in built), key=lambda p: p["name"]):
+for package in sorted((packages[p] for p in built), key=lambda p: (p["name"], p["version"])):
     folder = os.path.dirname(package["manifest_path"])
     if package["source"] is None:
         continue
