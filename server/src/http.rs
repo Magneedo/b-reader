@@ -517,7 +517,7 @@ impl Res {
     /// Sets a cookie for `days`; none to drop it at the end of the session.
     pub fn cookie(self, name: &str, value: &str, days: Option<i64>) -> Res {
         let age = days.map_or(String::new(), |d| format!("; Max-Age={}", d * 86_400));
-        let cookie = format!("{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax{age}");
+        let cookie = format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax{age}");
         self.with("Set-Cookie", cookie)
     }
 
