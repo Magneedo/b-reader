@@ -171,4 +171,4 @@ An administrator turns Kobo sync on under Settings → Library. How apps keep pl
 
 ## License
 
-GNU Affero General Public License, version 3 or later; see [LICENSE](../LICENSE). Settings → About lists everything built in. Calibre, Calibre-Web, FreshRSS and Kobo belong to their owners, who have nothing to do with this program.
+GNU Affero General Public License, version 3 or later; see [LICENSE](LICENSE). Settings → About lists everything built in. Calibre, Calibre-Web, FreshRSS and Kobo belong to their owners, who have nothing to do with this program.

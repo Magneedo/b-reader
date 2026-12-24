@@ -13,8 +13,6 @@ description = "Books and feeds for B-Reader and other reading apps, from a serve
 [dependencies]
 anyhow = "1"
 bcrypt = { version = "0.19", default-features = false, features = ["std", "getrandom"] }
-# Later versions bring five more crates.
-encoding_rs = "=0.8.35"
 image-webp = "0.2"
 jpeg-encoder = "0.7"
 libc = "0.2"
@@ -37,9 +35,6 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
-
-[profile.release.package.libsqlite3-sys]
-opt-level = 2
 
 [profile.dev]
 opt-level = 1

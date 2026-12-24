@@ -43,7 +43,8 @@ jobs:
         with:
           toolchain: '1.99.1'
           components: rustfmt, clippy
-      - run: cmp src/readable.rs server/src/readable.rs
+      - run: cmp LICENSE server/LICENSE && cmp src/readable.rs server/src/readable.rs
+      - run: server/licenses.py && git diff --exit-code
       - run: mkdir ../alone && git archive HEAD:server | tar -x -C ../alone
       - run: cargo fmt --check
         working-directory: ../alone

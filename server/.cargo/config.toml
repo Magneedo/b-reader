@@ -1,5 +1,15 @@
-# The apps' settings in the folder above are not for this program.
 [env]
+# The apps' settings in the folder above are not for this program.
 CPATH = { value = "", relative = false }
-CFLAGS = ""
-LIBSQLITE3_FLAGS = "-DSQLITE_DQS=0"
+# C code never unwinds.
+CFLAGS = "-fno-asynchronous-unwind-tables -fno-unwind-tables"
+# SQLite without the parts nothing here uses.
+LIBSQLITE3_FLAGS = """
+-DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0
+-DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_SHARED_CACHE
+-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE
+-USQLITE_ENABLE_STAT4 -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_API_ARMOR
+-USQLITE_ENABLE_COLUMN_METADATA -USQLITE_ENABLE_LOAD_EXTENSION -USQLITE_SOUNDEX"""
+
+[target.'cfg(all(target_os = "linux", target_env = "musl"))']
+rustflags = ["-Clink-arg=-Wl,-z,pack-relative-relocs"]
