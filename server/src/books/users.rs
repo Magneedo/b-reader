@@ -269,6 +269,11 @@ pub fn names(text: &str) -> String {
     all.join(",")
 }
 
+/// No two may have the same address, but many may have none.
+fn mail_of(u: &User) -> Option<&str> {
+    Some(u.email.as_str()).filter(|m| !m.is_empty())
+}
+
 /// Writes an account, a new one too, or says why not.
 fn save(db: &Connection, u: &mut User) -> Result<Option<String>> {
     if u.name.is_empty() || u.name.chars().count() > 64 || u.name.chars().any(char::is_control) {
@@ -286,7 +291,7 @@ fn save(db: &Connection, u: &mut User) -> Result<Option<String>> {
     if u.id == 0 {
         db.execute(
             "INSERT INTO user (name, email, password, kindle_mail, locale, view_settings) VALUES (?, ?, ?, '', 'en', '{}')",
-            params![u.name, u.email, u.password],
+            params![u.name, mail_of(u), u.password],
         )?;
         u.id = db.last_insert_rowid();
     }
@@ -296,7 +301,7 @@ fn save(db: &Connection, u: &mut User) -> Result<Option<String>> {
              kobo_only_shelves_sync = ? WHERE id = ?",
         params![
             u.name,
-            u.email,
+            mail_of(u),
             u.role,
             u.password,
             u.sees,

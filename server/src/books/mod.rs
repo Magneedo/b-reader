@@ -7,6 +7,7 @@
 
 pub mod admin;
 mod audio;
+mod blank;
 mod comic;
 mod edit;
 mod editor;
@@ -268,6 +269,7 @@ impl Books {
     pub fn load(library: &Path, config: &Path, cache: &Path, own: &Path) -> Result<Books> {
         std::fs::create_dir_all(cache).with_context(|| format!("cannot write to {}", cache.display()))?;
         let (library, config, cache) = (library.to_path_buf(), config.to_path_buf(), cache.to_path_buf());
+        blank::make(&library, &config)?;
         let open = open(&config, &library, own)?;
         let set = Arc::new(Settings::load(&open.db)?);
         let books = Books {
