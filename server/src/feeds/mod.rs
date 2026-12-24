@@ -14,6 +14,7 @@ mod scrape;
 mod share;
 mod store;
 mod view;
+pub mod web;
 mod xpath;
 
 use std::collections::HashMap;
@@ -372,7 +373,7 @@ pub fn is_name(name: &str) -> bool {
     first && name.len() < 40 && name.bytes().all(fine) && name != "_"
 }
 
-mod crypt {
+pub mod crypt {
     use bcrypt::Version::TwoY;
 
     /// Whether `word` belongs to `hash`. Takes as long when there is no hash.

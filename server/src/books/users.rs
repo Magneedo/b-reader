@@ -6,159 +6,43 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::pages::{self, button, local, say};
+use super::pages::{button, say};
 use super::people::{self, ADMIN, GUEST, PASSWORD, PUBLIC_SHELVES, ROLES, SWITCHES, User};
 use super::{Books, Me, Settings, kobo, languages, library, number};
-use crate::html::{self, Page, esc};
+use crate::html::esc;
 use crate::http::{Form, Req, Res, Status};
+use crate::web::{check, field, select};
 use crate::{add, util};
 
-/// Days a login lasts when it should stay.
-const LONG: i64 = 365;
-
-/// A form's field with its words.
-pub fn field(name: &str, words: &str, value: &str, more: &str) -> String {
-    let value = if value.is_empty() { String::new() } else { format!(" value=\"{}\"", esc(value)) };
-    format!("<label><span>{}</span><input name=\"{name}\"{value}{more}></label>", esc(words))
-}
-
-pub fn check(name: &str, words: &str, on: bool) -> String {
-    let on = if on { " checked" } else { "" };
-    let words = esc(words);
-    format!(
-        "<label class=\"check\"><input type=\"checkbox\" name=\"{name}\"{on}><span>{words}</span></label>"
-    )
-}
-
-/// Choices: value and words.
-pub fn select(name: &str, words: &str, now: &str, all: &[(String, String)]) -> String {
-    let mut out = format!("<label><span>{}</span><select name=\"{name}\">", esc(words));
-    for (value, words) in all {
-        let on = if value == now { " selected" } else { "" };
-        add!(out, "<option value=\"{}\"{on}>{}</option>", esc(value), esc(words));
-    }
-    out + "</select></label>"
-}
-
 impl Books {
-    /// A page without the lists, for whoever is not logged in.
-    fn alone(&self, title: &str, wrong: &str, body: &str) -> Res {
-        let set = self.settings();
-        let mut all = format!("<h1>{title}</h1>");
-        if !wrong.is_empty() {
-            add!(all, "<p class=\"note bad\" role=\"alert\">{}</p>", esc(wrong));
-        }
-        all += body;
-        let head = html::links(&pages::FILES) + "<link rel=\"icon\" href=\"/favicon.ico\">";
-        let page =
-            Page { app: set.title(), title, head: &head, class: "alone", body: &all, ..Page::default() };
-        Res::html(page.render()).with("Cache-Control", "no-store")
+    /// Whether the owner's rules let this mail address have an account.
+    pub fn may_join(&self, mail: &str) -> Result<bool> {
+        let sql = "SELECT ifnull(sum(allow = 1), 0) > 0 AND ifnull(sum(allow = 0), 0) = 0
+                   FROM registration WHERE ? LIKE domain";
+        let good = people::mail_address(mail).is_ok_and(|m| !m.is_empty() && !m.contains(','));
+        Ok(good && self.db()?.query_row(sql, [mail.trim()], |r| r.get(0))?)
     }
 
-    /// Lets somebody in; `long` keeps it so when the browser closes.
-    fn enter(&self, res: Res, user: &User, long: bool) -> Res {
-        let days = if long { LONG } else { 2 };
-        let cookie = self.keeper.seal(&format!("{} {}", user.id, user.mark()), days);
-        res.cookie("books", &cookie, long.then_some(days))
-    }
-
-    pub fn login(&self, req: &mut Req, me: Option<&Me>) -> Result<Res> {
-        let (mut name, mut wrong, mut code) = (String::new(), "", 200);
-        let mut next = local(&req.arg("next").unwrap_or_default()).to_string();
-        if req.is_post() {
-            let form = req.form(64 << 10, &self.cache)?;
-            (name, next) = (form.get("username").trim().to_string(), local(form.get("next")).to_string());
-            let user = people::named(&*self.db()?, &name)?.filter(|u| !u.guest());
-            match (self.right(user.as_ref(), form.get("password"), req.from()), user) {
-                (Ok(true), Some(user)) => {
-                    return Ok(self.enter(Res::redirect(next), &user, form.has("remember_me")));
-                }
-                (Err(e), _) if e.downcast_ref::<Status>().is_some_and(|s| s.0 == 429) => {
-                    (wrong, code) = ("Too many wrong passwords. Wait ten minutes.", 429);
-                }
-                (Err(e), _) => return Err(e),
-                _ => (wrong, code) = ("Wrong name or password.", 401),
-            }
-        } else if me.is_some_and(|m| !m.user.guest()) {
-            return Ok(Res::redirect(next));
+    /// Makes a user for a new account, or says why not.
+    pub fn newcomer(&self, name: &str, mail: &str, word: &str, admin: bool) -> Result<Result<i64, String>> {
+        let mut user = fresh(&self.settings());
+        user.name = name.trim().to_string();
+        match people::mail_address(mail) {
+            Ok(mail) => user.email = mail,
+            Err(why) => return Ok(Err(why)),
         }
-        let mut body = format!(
-            "<form method=\"post\" action=\"/login\" class=\"card\"><input type=\"hidden\" name=\"next\" value=\"{}\">",
-            esc(&next)
-        );
-        let focus = if name.is_empty() { " autofocus" } else { "" };
-        body += &field(
-            "username",
-            "Name",
-            &name,
-            &format!(" autocomplete=\"username\" autocapitalize=\"none\" required{focus}"),
-        );
-        let focus = if name.is_empty() { "" } else { " autofocus" };
-        body += &field(
-            "password",
-            "Password",
-            "",
-            &format!(" type=\"password\" autocomplete=\"current-password\" required{focus}"),
-        );
-        body += &check("remember_me", "Stay logged in", true);
-        body += "<p><button class=\"main\">Log in</button></p></form>";
-        if self.settings().registration {
-            body += "<p>No account yet? <a href=\"/register\">Make one</a>.</p>";
+        if admin {
+            user.role = ROLES.iter().fold(0, |all, r| all | r.0);
         }
-        Ok(self.alone("Log in", wrong, &body).code(code))
-    }
-
-    pub fn logout(&self, req: &Req) -> Res {
-        // A link on another site must not log anybody out.
-        let res = Res::redirect("/");
-        if req.own() { res.cookie("books", "", Some(0)) } else { res }
-    }
-
-    /// Visitors make their own account, if the owner lets them.
-    pub fn register(&self, req: &mut Req) -> Result<Res> {
-        let set = self.settings();
-        if !set.registration {
-            bail!(Status(404));
+        if let Some(why) = self.password(&mut user, word)? {
+            return Ok(Err(why));
         }
-        let mut user = fresh(&set);
-        let mut wrong = String::new();
-        if req.is_post() {
-            let form = req.form(64 << 10, &self.cache)?;
-            let db = self.db()?;
-            user.name = form.get("name").trim().to_string();
-            let mail = people::mail_address(form.get("email"));
-            wrong = match mail {
-                Err(e) => e,
-                Ok(mail) if mail.is_empty() || mail.contains(',') || !welcome(&db, &mail)? => {
-                    "Accounts are not open to this mail address.".into()
-                }
-                Ok(mail) => {
-                    user.email = mail;
-                    match self.password(&mut user, form.get("password"))? {
-                        Some(e) => e,
-                        None => save(&db, &mut user)?.unwrap_or_default(),
-                    }
-                }
-            };
-            if wrong.is_empty() {
-                db.commit()?;
-                eprintln!("<5>new account {}", user.id);
-                return Ok(self.enter(say("/", "Welcome!"), &user, true));
-            }
+        let db = self.db()?;
+        if let Some(why) = save(&db, &mut user)? {
+            return Ok(Err(why));
         }
-        let mut body = String::from("<form method=\"post\" class=\"card\">");
-        body += &field(
-            "name",
-            "Name",
-            &user.name,
-            " autocomplete=\"username\" maxlength=\"64\" required autofocus",
-        );
-        body +=
-            &field("email", "Mail address", &user.email, " type=\"email\" autocomplete=\"email\" required");
-        body +=
-            &field("password", "Password", "", " type=\"password\" autocomplete=\"new-password\" required");
-        body += "<p><button class=\"main\">Make account</button></p></form><p><a href=\"/login\">Log in instead</a></p>";
-        Ok(self.alone("New account", &wrong, &body))
+        db.commit()?;
+        Ok(Ok(user.id))
     }
 
     /// Sets a new password, or says what is wrong with it.
@@ -179,21 +63,11 @@ impl Books {
         let mut wrong = None;
         if req.is_post() {
             let form = req.form(256 << 10, &self.cache)?;
-            let new = form.get("password");
-            if !new.is_empty() {
-                if !user.may(PASSWORD) && !user.may(ADMIN) {
-                    bail!(Status(403));
-                }
-                wrong = match self.right(Some(&me.user), form.get("current"), req.from())? {
-                    true => self.password(&mut user, new)?,
-                    false => Some("The current password is wrong.".into()),
-                };
-            }
             if wrong.is_none() {
                 wrong = self.take(&mut user, &form, me, true)?;
             }
             if wrong.is_none() {
-                return Ok(self.enter(say("/me", "Saved."), &user, true));
+                return Ok(say("/me", "Saved."));
             }
         }
         let db = self.db()?;
@@ -226,8 +100,7 @@ impl Books {
             }
             if wrong.is_none() {
                 let to = if id == 0 { "/admin".into() } else { format!("/admin/user/{id}") };
-                let res = say(to, "Saved.");
-                return Ok(if id == me.user.id { self.enter(res, &user, true) } else { res });
+                return Ok(say(to, "Saved."));
             }
         }
         let db = self.db()?;
@@ -358,19 +231,6 @@ impl Books {
             if !own {
                 let words = if user.id == 0 { "Password" } else { "New password" };
                 out += &field("password", words, "", " type=\"password\" autocomplete=\"new-password\"");
-            } else if user.may(PASSWORD) || user.may(ADMIN) {
-                out += &field(
-                    "password",
-                    "New password",
-                    "",
-                    " type=\"password\" autocomplete=\"new-password\"",
-                );
-                out += &field(
-                    "current",
-                    "Current password, to change it",
-                    "",
-                    " type=\"password\" autocomplete=\"current-password\"",
-                );
             }
         }
         out += "</div></div><div class=\"card\"><h2>Look</h2><div class=\"fields\">";
@@ -493,13 +353,6 @@ fn fresh(set: &Settings) -> User {
         views: serde_json::json!({}),
         ..User::default()
     }
-}
-
-/// Whether the owner's rules let this mail address have an account.
-fn welcome(db: &Connection, mail: &str) -> Result<bool> {
-    let sql = "SELECT ifnull(sum(allow = 1), 0) > 0 AND ifnull(sum(allow = 0), 0) = 0
-               FROM registration WHERE ? LIKE domain";
-    Ok(db.query_row(sql, [mail], |r| r.get(0))?)
 }
 
 /// "a, b,,a" → "a,b", as the old program keeps lists.

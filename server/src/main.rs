@@ -11,6 +11,7 @@
 //!     feeds/      feeds and articles, as FreshRSS keeps them
 //!     cache/      small covers and the like; may be deleted
 
+mod accounts;
 mod books;
 mod clean;
 mod client;
@@ -24,27 +25,110 @@ mod session;
 mod text;
 mod time;
 mod util;
+mod web;
 mod zip;
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
-use crate::http::{App, Req, Res};
+use crate::accounts::{Accounts, Me};
+use crate::http::{App, Req, Res, Status};
 
-struct Server {
-    books: Arc<books::Books>,
-    feeds: &'static feeds::Rss,
+/// The whole program, for its parts to find each other.
+pub struct Server {
+    pub accounts: Accounts,
+    pub books: Arc<books::Books>,
+    pub feeds: &'static feeds::Rss,
 }
 
-impl App for Server {
-    fn serve(&self, req: &mut Req) -> Result<Res> {
-        match req.path.as_str() {
-            "/i" | "/i/" | "/f.php" => self.feeds.serve(req),
-            path if path.starts_with("/api/") => self.feeds.serve(req),
-            _ => self.books.serve(req),
+static SERVER: OnceLock<Server> = OnceLock::new();
+
+pub fn server() -> &'static Server {
+    SERVER.get().expect("set before the first request")
+}
+
+const FILES: [(&str, &str, &[u8]); 2] = [
+    ("/icon.svg", "image/svg+xml", include_bytes!("web/icon.svg")),
+    ("/app.webmanifest", "application/manifest+json", web::MANIFEST.as_bytes()),
+];
+
+impl Server {
+    fn answer(&self, req: &mut Req) -> Result<Res> {
+        if let Some(res) = http::asset(req, &html::SHARED).or_else(|| http::asset(req, &FILES)) {
+            return Ok(res);
         }
+        let parts = req.parts();
+        let first = parts.first().map_or("", String::as_str);
+        // What apps ask for; each of these knows who asks by itself.
+        match first {
+            "i" if !matches!(req.arg("a").as_deref(), Some("rss" | "opml")) => {
+                return Ok(Res::redirect("/feeds"));
+            }
+            "i" | "api" | "f.php" => return self.feeds.serve(req),
+            "kobo" | "opds" => return self.books.apps(req),
+            _ => {}
+        }
+        // A form on another site must not act for our visitors.
+        if req.is_post() && !req.own() {
+            bail!(Status(403));
+        }
+        let me = match self.accounts.visitor(req)? {
+            None => self.accounts.device(req)?,
+            me => me,
+        };
+        let wrong = match self.pages(req, me.as_ref(), first) {
+            Err(e) => e,
+            done => return done,
+        };
+        match wrong.downcast_ref::<Status>().map(|s| s.0) {
+            // Perhaps somebody with an account may.
+            Some(403) if me.is_none() => Ok(web::sign_in_first(req)),
+            Some(status) if status < 500 => Ok(web::failed(me.as_ref(), status)),
+            _ => Err(wrong),
+        }
+    }
+
+    fn pages(&self, req: &mut Req, me: Option<&Me>, first: &str) -> Result<Res> {
+        match first {
+            "" => {
+                let feeds =
+                    me.map_or(self.feeds.system()?.get("allow_anonymous").yes(), |m| m.feeds.is_some());
+                Ok(Res::redirect(if feeds { "/feeds" } else { "/library" }))
+            }
+            "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
+            "feeds" => feeds::web::serve(req, me),
+            // Addresses of the old programs.
+            "login" => Ok(Res::redirect("/sign-in")),
+            "logout" => Ok(Res::redirect("/")),
+            "register" => Ok(Res::redirect("/sign-up")),
+            _ => self.books.pages(req, me),
+        }
+    }
+
+    /// Makes an account with a place on both sides, or says why not.
+    pub fn settle(&self, name: &str, mail: &str, word: &str, admin: bool) -> Result<Result<Me, String>> {
+        if !self.accounts.is_free(name, 0)? {
+            return Ok(Err("There is an account of that name already.".into()));
+        }
+        let user = match self.books.newcomer(name, mail, word, admin)? {
+            Ok(user) => user,
+            Err(why) => return Ok(Err(why)),
+        };
+        let feeds = feeds::web::add(name, word)?;
+        self.accounts.add(name, admin, Some(user), feeds.as_deref()).map(Ok)
+    }
+}
+
+impl App for &'static Server {
+    fn serve(&self, req: &mut Req) -> Result<Res> {
+        web::begin(req);
+        self.answer(req).map(web::end)
+    }
+
+    fn failed(&self, status: u16) -> Res {
+        web::failed(None, status)
     }
 
     /// The feeds want their rounds.
@@ -58,9 +142,11 @@ fn run(args: &[String]) -> Result<()> {
     util::step_down(data)?;
     let books = books::Books::load(&data.join("library"), &data.join("books"), &data.join("cache"))?;
     let feeds = feeds::start(&data.join("feeds"))?;
+    let accounts = Accounts::load(data, &books, feeds)?;
+    let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds });
     let given = args.get(1).map(String::as_str);
     let usual = std::env::var_os("LISTEN_FDS").is_none().then_some("127.0.0.1:8087");
-    http::run(Server { books: Arc::new(books), feeds }, given.or(usual))
+    http::run(app, given.or(usual))
 }
 
 fn main() {

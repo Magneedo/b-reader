@@ -5,7 +5,6 @@
 //! accounts, shelves and reading states. Both stay as they were, so the old
 //! program could go on at any time.
 
-mod accounts;
 mod admin;
 mod audio;
 mod comic;
@@ -23,12 +22,13 @@ mod opds;
 mod opf;
 mod pages;
 mod pdf;
-mod people;
+pub mod people;
 mod pictures;
 mod reader;
 mod search;
 mod shelves;
 mod tags;
+mod users;
 
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -41,8 +41,8 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
 use rusqlite::{Connection, params};
 
-use crate::http::{App, Req, Res, Status};
-use crate::session::Keeper;
+use crate::accounts;
+use crate::http::{Req, Res, Status};
 use crate::{db, util};
 use people::User;
 
@@ -54,9 +54,6 @@ pub struct Books {
     config: PathBuf,
     open: Mutex<Open>,
     set: RwLock<Arc<Settings>>,
-    keeper: Keeper,
-    /// Name and password pairs that were right, as sums.
-    known: Mutex<Vec<String>>,
     jobs: Mutex<Vec<files::Job>>,
 }
 
@@ -266,15 +263,12 @@ impl Books {
         let (library, config, cache) = (library.to_path_buf(), config.to_path_buf(), cache.to_path_buf());
         let open = open(&config, &library)?;
         let set = Arc::new(Settings::load(&open.db)?);
-        let keeper = Keeper::load(&cache)?;
         let books = Books {
             library,
             cache,
             config,
             open: Mutex::new(open),
             set: RwLock::new(set),
-            keeper,
-            known: Mutex::default(),
             jobs: Mutex::default(),
         };
         books.rules()?;
@@ -317,15 +311,12 @@ impl Books {
         Ok(db)
     }
 
-    /// Who sent the request, from its session cookie. None: somebody must log
-    /// in first.
-    fn visitor(&self, req: &Req) -> Result<Option<Me>> {
+    /// The library's side of an account, or the guest if there may be one.
+    pub fn who(&self, req: &Req, me: Option<&accounts::Me>) -> Result<Option<Me>> {
         let set = self.settings();
         let db = self.db()?;
-        let session = req.cookie("books").and_then(|c| self.keeper.open(c));
-        if let Some((id, mark)) = session.as_deref().and_then(|s| s.split_once(' '))
-            && let Some(user) = people::user(&db, id.parse().unwrap_or(0))?
-            && user.mark() == mark
+        if let Some(id) = me.and_then(|m| m.books)
+            && let Some(user) = people::user(&db, id)?
         {
             return Ok(Some(Me::new(user, set)));
         }
@@ -348,15 +339,25 @@ impl Books {
         Ok(me)
     }
 
-    fn route(self: &Arc<Self>, req: &mut Req) -> Result<Res> {
+    /// What Kobo readers and reading apps ask for.
+    pub fn apps(self: &Arc<Self>, req: &mut Req) -> Result<Res> {
+        let parts = req.parts();
+        let path: Vec<&str> = parts.iter().map(String::as_str).collect();
+        match path.as_slice() {
+            ["kobo", token, rest @ ..] => self.kobo(req, token, rest),
+            ["opds", rest @ ..] => self.feeds(req, rest),
+            _ => bail!(Status(404)),
+        }
+    }
+
+    /// Everything else, for whoever is signed in or a guest.
+    pub fn pages(self: &Arc<Self>, req: &mut Req, me: Option<&accounts::Me>) -> Result<Res> {
         if let Some(res) = crate::http::asset(req, &pages::FILES) {
             return Ok(res);
         }
         let parts = req.parts();
         let path: Vec<&str> = parts.iter().map(String::as_str).collect();
         match path.as_slice() {
-            ["kobo", token, rest @ ..] => return self.kobo(req, token, rest),
-            ["opds", rest @ ..] => return self.feeds(req, rest),
             ["ajax", "book", uuid] | ["ajax", "book", uuid, _] => return self.companion(req, uuid),
             ["favicon.ico"] | ["static", "favicon.ico"] => {
                 return Ok(
@@ -367,38 +368,12 @@ impl Books {
             ["robots.txt"] => return Ok(Res::text("User-agent: *\nDisallow: /\n")),
             _ => {}
         }
-        // A form on another site must not act for our visitors.
-        if req.is_post() && !req.own() {
-            bail!(Status(403));
-        }
-        let me = self.visitor(req)?;
-        match path.as_slice() {
-            ["login"] => return self.login(req, me.as_ref()),
-            ["logout"] => return Ok(self.logout(req)),
-            ["register"] => return self.register(req),
-            _ => {}
-        }
-        let wrong = match &me {
-            Some(me) => match self.pages(req, me, &path) {
-                Err(e) => e,
-                done => return done,
-            },
-            None => Status(403).into(),
-        };
-        let status = wrong.downcast_ref::<Status>().map_or(500, |s| s.0);
-        match me {
-            // Perhaps an account may do more.
-            _ if status == 403 && me.as_ref().is_none_or(|m| m.user.guest()) => {
-                let next = if req.is_post() { "/".into() } else { format!("{}?{}", req.raw, req.query) };
-                Ok(Res::redirect(format!("/login?next={}", util::encode(next.trim_end_matches('?')))))
-            }
-            Some(me) if matches!(status, 400 | 403 | 404) => self.wrong(req, &me, status),
-            _ => Err(wrong),
-        }
+        let me = self.who(req, me)?.ok_or(Status(403))?;
+        self.page_for(req, &me, &path)
     }
 
     /// What people see in a browser.
-    fn pages(self: &Arc<Self>, req: &mut Req, me: &Me, path: &[&str]) -> Result<Res> {
+    fn page_for(self: &Arc<Self>, req: &mut Req, me: &Me, path: &[&str]) -> Result<Res> {
         use files::{Client, Which};
         let post = || if req.is_post() { Ok(()) } else { Err(Status(405)) };
         match path {
@@ -491,13 +466,6 @@ const ICON: &[u8] = include_bytes!("../web/books.ico");
 pub fn number(text: &str) -> Result<i64> {
     text.parse().map_err(|_| Status(404).into())
 }
-
-impl App for Arc<Books> {
-    fn serve(&self, req: &mut Req) -> Result<Res> {
-        self.route(req)
-    }
-}
-
 /// Counts a download for whoever has an account.
 fn count_download(db: &Connection, me: &Me, book: i64) -> Result<()> {
     if me.user.guest() {

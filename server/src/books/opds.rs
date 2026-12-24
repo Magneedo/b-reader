@@ -1,7 +1,6 @@
 //! Catalogues for reading apps (OPDS): Atom feeds with the addresses, ids and
 //! fields Calibre-Web gave them, so that what an app remembers stays right.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
@@ -12,7 +11,7 @@ use super::files::{Client, Which, mime};
 use super::library::{self, ALL, Book, Group, What, list, stamp, written};
 use super::people::{
     self, AUTHOR, CATEGORY, DOWNLOAD, FORMAT, HOT, LANGUAGE, PUBLISHER, RANDOM, RATED, RATING, READ, RECENT,
-    SERIES, User,
+    SERIES,
 };
 use super::{Books, Me, number, shelves};
 use crate::html::esc;
@@ -69,36 +68,14 @@ impl Books {
         let Some((name, password)) = sent.as_deref().and_then(|s| s.split_once(':')) else {
             return Ok(guest.map(|g| Me::new(g, set)));
         };
-        let user = people::named(&*self.db()?, name)?;
-        if user.as_ref().is_some_and(User::guest) && guest.is_some() {
+        let named = people::named(&*self.db()?, name)?;
+        if named.is_some_and(|u| u.guest()) && guest.is_some() {
             return Ok(guest.map(|g| Me::new(g, set)));
         }
-        let right = self.right(user.as_ref(), password, req.from())?;
-        Ok(user.filter(|_| right).map(|u| Me::new(u, set)))
-    }
-
-    /// Whether the password is this user's. Stops whoever guesses, and remembers
-    /// what was right: apps send it with every request, and a check is slow on
-    /// purpose.
-    pub fn right(&self, user: Option<&User>, password: &str, from: IpAddr) -> Result<bool> {
-        let stored = user.map_or(NOBODY, |u| &u.password);
-        let sum = util::sha256(format!("{}\0{stored}\0{password}", user.map_or(0, |u| u.id)).as_bytes());
-        let known = || self.known.lock().unwrap_or_else(|e| e.into_inner());
-        if known().contains(&sum) {
-            return Ok(true);
-        }
-        self.keeper.may_try(from)?;
-        if !people::fits(stored, password) || user.is_none() {
-            self.keeper.refused(from);
-            return Ok(false);
-        }
-        self.keeper.welcome(from);
-        let mut known = known();
-        if known.len() >= 64 {
-            known.remove(0);
-        }
-        known.push(sum);
-        Ok(true)
+        let Some(user) = crate::server().accounts.check(req, name, password)?.and_then(|m| m.books) else {
+            return Ok(None);
+        };
+        Ok(people::user(&*self.db()?, user)?.map(|u| Me::new(u, set)))
     }
 
     /// Everything below /opds.
