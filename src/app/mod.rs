@@ -15,9 +15,9 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::db;
 use crate::jobs::{self, Kind};
 use crate::ui::*;
+use crate::{db, sync};
 pub use pictures::Pictures;
 
 pub const NAME: &str = "B-Reader";
@@ -125,7 +125,22 @@ pub struct App {
     zoom: i32,
     keys: Option<Keys>,
     toast: Option<String>,
+    sync: Syncing,
 }
+
+/// When to talk to the B-Reader Server next, while somebody is signed in.
+#[derive(Default)]
+struct Syncing {
+    account: Option<(String, String)>,
+    due: f64,
+    /// Seconds from now, asked for since the last pass.
+    wanted: Option<f64>,
+    busy: bool,
+    error: Option<String>,
+}
+
+/// Seconds between syncs when nothing happens here.
+const EVERY: f64 = 300.0;
 
 impl App {
     fn new() -> App {
@@ -146,12 +161,53 @@ impl App {
             zoom: zoom.filter(|z| ZOOMS.contains(z)).unwrap_or(100),
             keys: None,
             toast: None,
+            sync: Syncing {
+                account: sync::account(),
+                ..Default::default()
+            },
         }
     }
 
     /// Says something at the bottom of the window.
     pub fn say(&mut self, text: impl ToString) {
         self.toast = Some(text.to_string());
+    }
+
+    /// Has places, marks and the like sent and asked for in `seconds`.
+    pub fn sync_in(&mut self, seconds: f64) {
+        let wanted = self.sync.wanted.map_or(seconds, |w| w.min(seconds));
+        self.sync.wanted = Some(wanted);
+    }
+
+    fn keep_synced(&mut self, ui: &mut Ui) {
+        let state = &mut self.sync;
+        if state.account.is_none() {
+            return;
+        }
+        if let Some(seconds) = state.wanted.take() {
+            state.due = state.due.min(ui.now + seconds);
+        }
+        if state.busy {
+            return;
+        }
+        if ui.now >= state.due {
+            state.busy = true;
+            state.due = ui.now + EVERY;
+            action(sync::run, |app, result| {
+                app.sync.busy = false;
+                match result {
+                    Ok(changed) => {
+                        app.sync.error = None;
+                        if !changed.is_empty() {
+                            app.refresh_reader(&changed);
+                            app.library.load();
+                        }
+                    }
+                    Err(e) => app.sync.error = Some(e.to_string()),
+                }
+            });
+        }
+        ui.wake_at(state.due);
     }
 
     fn go(&mut self, page: usize) {
@@ -210,6 +266,7 @@ impl App {
 
     fn pass(&mut self, ui: &mut Ui) {
         self.zoom_keys(ui);
+        self.keep_synced(ui);
         let (screen, reading) = (ui.id("screen"), self.reader.is_some());
         if reading != std::mem::replace(&mut self.in_reader, reading) {
             ui.slide(screen, if reading { 1 } else { -1 });
@@ -479,6 +536,8 @@ impl Shell {
             reader.close(&self.app, &self.ui);
             self.app.reader = Some(reader);
         }
+        // Back from being put aside: another device may have been used.
+        self.app.sync.due = 0.0;
     }
 
     /// Whether what is at the top of the window is light (iOS draws there).

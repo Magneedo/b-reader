@@ -223,11 +223,22 @@ impl Page {
 /// Fields and a button; true when signed in anew.
 impl App {
     pub fn sign_in_form(&mut self, ui: &mut Ui, r: Rect) -> f32 {
-        let form = &mut self.feeds.sign_in;
         let mut c = Column::new(r);
         c.y += ui.title(c.rest(), "Sign in to FreshRSS") + 4.0;
         let text = "Use the API password from FreshRSS → Settings → Profile, with “Allow API access” on under Authentication.";
-        c.y += ui.paragraph(c.rest(), text, Style::new(14.0), DIM, 9) + 20.0;
+        c.y += ui.paragraph(c.rest(), text, Style::new(14.0), DIM, 9) + 12.0;
+        if self.page == 0 {
+            let label = "Use a B-Reader Server instead";
+            let mut place = c.take(40.0);
+            place.w = ui.button_width(None, label);
+            if ui.button(place, Kind_::Outlined, None, label) {
+                self.go(3);
+                ui.again();
+                return c.height();
+            }
+        }
+        c.y += 20.0;
+        let form = &mut self.feeds.sign_in;
         let look = FieldLook::default();
         let address = FieldLook {
             label: "Server address",

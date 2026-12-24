@@ -73,6 +73,7 @@ details.box[open] > summary { margin-bottom: 14px; }
 	.feeds .small { display: grid; }
 	.top { padding-left: 4px; }
 	.side { display: none; }
+	.side:focus { outline: 0; }
 	.side:target { display: block; position: fixed; z-index: 20; inset: 0 auto 0 0; width: min(304px, 100vw - 56px); height: auto; background: var(--back); box-shadow: 0 0 0 100vmax #0000008a; }
 	.side .close { position: absolute; z-index: 1; right: 4px; top: 5px; }
 	.side li:first-child a { padding-right: 56px; }

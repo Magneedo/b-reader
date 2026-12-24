@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use breader::app::{NAME, Shell};
 use breader::ui::{Cursor, Event, Key, Mods, System};
-use breader::{db, jobs};
+use breader::{db, jobs, sync};
 use softbuffer::Surface;
 use speak::{Voice, Wish};
 use winit::application::ApplicationHandler;
@@ -604,6 +604,7 @@ fn main() {
         open.close();
     }
     jobs::finish();
+    sync::last();
     db::tidy();
     if let Err(e) = end {
         eprintln!("b-reader: {e}");

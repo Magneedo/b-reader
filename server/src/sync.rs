@@ -270,6 +270,12 @@ impl Sync {
         let door = match req.parts().get(1..) {
             Some([]) => false,
             Some([door]) if door == "sign-in" => true,
+            Some([door]) if door == "sign-out" && req.is_post() => {
+                let token = req.header("authorization").and_then(|h| h.strip_prefix("Bearer "));
+                let token = token.ok_or(Status(401))?.to_string();
+                accounts.end_device(&token)?;
+                return Ok(Res::json(&json!({})));
+            }
             _ => bail!(Status(404)),
         };
         if !req.is_post() {

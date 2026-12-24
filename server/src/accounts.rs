@@ -339,6 +339,12 @@ impl Accounts {
         Ok(all.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Ends an app's own sign-in.
+    pub fn end_device(&self, token: &str) -> Result<()> {
+        lock(&self.db).execute("DELETE FROM session WHERE device AND hash = ?", [hash(token)])?;
+        Ok(())
+    }
+
     /// Ends one sign-in of this account.
     pub fn end(&self, me: &Me, key: &str) -> Result<()> {
         lock(&self.db).execute("DELETE FROM session WHERE account = ? AND hash = ?", params![me.id, key])?;

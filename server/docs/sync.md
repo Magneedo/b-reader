@@ -16,6 +16,8 @@ token and forgets the password. The token is also accepted as the password for
 OPDS (Basic) and for Google Reader (`ClientLogin`). 401: wrong name or password,
 429: too many tries, wait ten minutes. A token that was taken back answers 401.
 
+`POST /sync/sign-out` `{}` with the token ends it.
+
 ## Sending and asking
 
 `POST /sync`
