@@ -80,7 +80,7 @@ pub fn page_with(me: Option<&Me>, at: At, title: &str, body: &str, class: &str, 
         out,
         "<!DOCTYPE html><html lang=\"en\"{square}><head><meta charset=\"utf-8\"><title>{}</title>\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\
-         <meta name=\"referrer\" content=\"no-referrer\"><meta name=\"theme-color\" content=\"#222222\">\
+         <meta name=\"referrer\" content=\"same-origin\"><meta name=\"theme-color\" content=\"#222222\">\
          <link rel=\"icon\" href=\"/icon.svg\" type=\"image/svg+xml\">\
          <link rel=\"manifest\" href=\"/app.webmanifest\">{}{}</head><body class=\"{class}{}\">",
         esc(&title),

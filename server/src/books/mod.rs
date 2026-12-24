@@ -43,7 +43,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::accounts;
-use crate::http::{Req, Res, Status};
+use crate::http::{Req, Res, Status, asset};
 use crate::sync::Change;
 use crate::{db, util};
 use people::User;
@@ -360,7 +360,10 @@ impl Books {
 
     /// Everything else, for whoever is signed in or a guest.
     pub fn pages(self: &Arc<Self>, req: &mut Req, me: Option<&accounts::Me>) -> Result<Res> {
-        if let Some(res) = crate::http::asset(req, &pages::FILES) {
+        if let Some(res) = asset(req, &pages::FILES)
+            .or_else(|| asset(req, &reader::FILES))
+            .or_else(|| asset(req, &reader::CHAPTER))
+        {
             return Ok(res);
         }
         let parts = req.parts();
@@ -390,6 +393,11 @@ impl Books {
                 return self.download(req, me, number(id)?, format, Client::Browser);
             }
             ["library", rest @ ..] => return self.library(req, me, rest),
+            // The old reader's address ended in the format.
+            ["read", id, format] if format.bytes().any(|b| b.is_ascii_lowercase()) => {
+                return Ok(Res::redirect(format!("/read/{id}/{}", format.to_uppercase())));
+            }
+            ["read", rest @ ..] => return self.read(req, me, rest),
             _ => {}
         }
         match pages::moved(req, path) {

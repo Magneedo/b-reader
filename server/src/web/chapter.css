@@ -1,0 +1,27 @@
+/* What the reader adds to a chapter, after the book's own styles. */
+
+html:where(.flow) { background: var(--back) !important; color: var(--ink) !important; font-size: var(--size) !important; -webkit-text-size-adjust: none; scrollbar-color: var(--dim) var(--back); touch-action: pan-y pinch-zoom; }
+:where(.flow) body { min-width: 0 !important; max-width: none !important; height: auto; margin: 0 !important; padding: var(--top) var(--margin) 40vh !important; border: 0 !important; background: none !important; color: inherit !important; font-family: var(--font) !important; font-size: 1rem !important; line-height: var(--line) !important; text-align: var(--align); hyphens: auto; -webkit-hyphens: auto; overflow-wrap: break-word; }
+:where(.flow) body * { max-width: 100%; background-color: transparent !important; border-color: var(--dim) !important; color: inherit !important; font-family: inherit !important; }
+:where(.flow) p, :where(.flow) li, :where(.flow) dd, :where(.flow) dt, :where(.flow) div, :where(.flow) blockquote, :where(.flow) td { line-height: inherit !important; }
+:where(.flow) pre, :where(.flow) code, :where(.flow) kbd, :where(.flow) samp, :where(.flow) tt { font-family: ui-monospace, monospace !important; font-size: 0.85em; }
+:where(.flow) pre { white-space: pre-wrap !important; }
+:where(.flow) h1, :where(.flow) h2, :where(.flow) h3, :where(.flow) h4, :where(.flow) h5, :where(.flow) h6 { line-height: 1.25 !important; text-align: start; hyphens: manual; -webkit-hyphens: manual; break-after: avoid; }
+:where(.flow) a[href] { text-decoration: underline; text-underline-offset: 0.2em; }
+:where(.flow) img, :where(.flow) svg, :where(.flow) video { max-width: 100% !important; max-height: calc(100vh - 2 * var(--top)) !important; height: auto; object-fit: contain; break-inside: avoid; }
+:where(.flow) table { display: block; overflow-x: auto; }
+:where(.flow) .lines { white-space: pre-wrap; }
+::selection { background: #005577; color: #eeeeee; }
+::highlight(blue) { background: #1a73e866; }
+::highlight(yellow) { background: #e8b10066; }
+::highlight(green) { background: #2e9e4466; }
+::highlight(pink) { background: #d9367a66; }
+::highlight(found) { background: #005577; color: #eeeeee; }
+
+/* Pages: columns as wide as the window, moved sideways. */
+html.paged { height: 100% !important; overflow: hidden !important; touch-action: pinch-zoom; }
+html.paged body { width: 100vw !important; height: 100vh !important; padding-bottom: var(--top) !important; box-sizing: border-box !important; overflow: visible !important; columns: auto !important; column-width: calc(100vw - 2 * var(--margin)) !important; column-gap: calc(2 * var(--margin)) !important; column-fill: auto !important; orphans: 2; widows: 2; }
+
+/* Pages laid out like pictures keep their own look. */
+html.fixed { overflow: hidden !important; background: #ffffff; }
+html.fixed body { margin: 0; }
