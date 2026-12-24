@@ -54,7 +54,10 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
         }
         ["licenses"] => {
             let body = title("Licenses", "/settings#about")
-                + &format!("<pre class=\"wrap\">{}</pre>", esc(include_str!("web/licenses.txt")));
+                + &format!(
+                    "<pre class=\"wrap\">{}</pre>",
+                    esc(&String::from_utf8_lossy(&crate::http::unpacked(crate::packed!("licenses.txt"))))
+                );
             Ok(page(me, "Licenses", &body))
         }
         ["accounts"] => {

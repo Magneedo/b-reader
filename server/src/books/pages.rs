@@ -16,8 +16,8 @@ use crate::web::{self, At, act, icon, icon_link, menu, segments};
 use crate::{add, clean, time, util};
 
 pub const FILES: [(&str, &str, &[u8]); 2] = [
-    ("/books.css", "text/css; charset=utf-8", include_bytes!("../web/books.css")),
-    ("/books.js", "text/javascript; charset=utf-8", include_bytes!("../web/books.js")),
+    ("/books.css", "text/css; charset=utf-8", crate::packed!("books.css")),
+    ("/books.js", "text/javascript; charset=utf-8", crate::packed!("books.js")),
 ];
 
 pub const KEYS: [(&str, &str); 3] = [

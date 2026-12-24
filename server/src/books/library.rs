@@ -353,7 +353,7 @@ pub fn words(term: &str) -> Option<String> {
     (!words.is_empty()).then(|| serde_json::json!(words).to_string())
 }
 
-fn split<'a>(text: &'a Option<String>) -> impl Iterator<Item = Vec<&'a str>> {
+fn split(text: &Option<String>) -> impl Iterator<Item = Vec<&str>> {
     let all = text.as_deref().filter(|t| !t.is_empty()).into_iter().flat_map(|t| t.split('\x1e'));
     all.map(|one| one.splitn(3, '\x1f').collect())
 }

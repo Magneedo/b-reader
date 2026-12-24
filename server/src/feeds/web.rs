@@ -22,8 +22,8 @@ use crate::util;
 use crate::web::{self, At, act, empty, icon, icon_link, menu, said, segments};
 
 pub const FILES: [(&str, &str, &[u8]); 2] = [
-    ("/feeds/feeds.css", "text/css; charset=utf-8", include_bytes!("../web/feeds.css")),
-    ("/feeds/feeds.js", "text/javascript; charset=utf-8", include_bytes!("../web/feeds.js")),
+    ("/feeds/feeds.css", "text/css; charset=utf-8", crate::packed!("feeds.css")),
+    ("/feeds/feeds.js", "text/javascript; charset=utf-8", crate::packed!("feeds.js")),
 ];
 
 pub use super::article::FILES as SHARED;

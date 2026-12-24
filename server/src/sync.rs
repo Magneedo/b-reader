@@ -356,6 +356,7 @@ fn sign_in(req: &mut Req, accounts: &Accounts) -> Result<Res> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util;
 
     const BOOK: &str = "book:00000000-1111-2222-3333-444444444444";
 

@@ -271,7 +271,7 @@ impl Pdf<'_> {
             let size = [Number(0.0), dict.get("Size").clone()];
             let index = if dict.get("Index") == &None { &size[..] } else { dict.get("Index").list() };
             let mut rows = data.chunks_exact((a + b + c).max(1));
-            for pair in index.chunks_exact(2) {
+            for pair in index.as_chunks::<2>().0 {
                 let (first, many) = (pair[0].number().unwrap_or(0), pair[1].number().unwrap_or(0));
                 for n in 0..many.min(5_000_000) {
                     let Some(row) = rows.next() else { break };

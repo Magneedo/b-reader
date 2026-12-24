@@ -121,7 +121,7 @@ impl Picture {
         for line in self.data.chunks_exact(w * 3) {
             row.fill(0);
             let (mut to, mut room) = (0, w);
-            for pixel in line.chunks_exact(3) {
+            for pixel in line.as_chunks::<3>().0 {
                 let mut left = width;
                 while left > 0 {
                     let n = left.min(room);

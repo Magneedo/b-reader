@@ -20,8 +20,8 @@ mod dom;
 mod feeds;
 mod html;
 mod http;
+// The same file as the apps'; CI compares them.
 #[rustfmt::skip]
-#[path = "../../src/readable.rs"]
 mod readable;
 mod reading;
 mod select;

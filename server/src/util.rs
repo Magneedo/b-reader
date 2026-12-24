@@ -438,11 +438,6 @@ impl Url {
             None => self.path.clone(),
         }
     }
-
-    pub fn arg(&self, name: &str) -> Option<String> {
-        let mut args = pairs(self.query.as_deref()?).into_iter();
-        args.find(|p| p.0 == name).map(|p| p.1)
-    }
 }
 
 impl std::fmt::Display for Url {

@@ -470,7 +470,7 @@ impl<'a> Reader<'a> {
             }
         }
         let end = match () {
-            _ if self.eat("(") && word != "" => ")",
+            _ if self.eat("(") && !word.is_empty() => ")",
             _ if self.eat("[") => "]",
             _ if self.peek() == b'\'' || self.peek() == b'"' => return self.php_string(),
             _ => return self.php_number(),

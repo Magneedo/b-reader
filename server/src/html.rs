@@ -9,10 +9,18 @@ pub const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self
     img-src 'self' https: data:; media-src 'self' https:; connect-src 'self'; \
     form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
+/// A file of `web/` as `build.rs` packed it.
+#[macro_export]
+macro_rules! packed {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".gz"))
+    };
+}
+
 /// Files every page uses: address, type, content.
 pub const SHARED: [(&str, &str, &[u8]); 2] = [
-    ("/app.css", "text/css; charset=utf-8", include_bytes!("web/app.css")),
-    ("/app.js", "text/javascript; charset=utf-8", include_bytes!("web/app.js")),
+    ("/app.css", "text/css; charset=utf-8", packed!("app.css")),
+    ("/app.js", "text/javascript; charset=utf-8", packed!("app.js")),
 ];
 
 pub struct Esc<'a>(&'a str);

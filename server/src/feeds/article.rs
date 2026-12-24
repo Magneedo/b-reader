@@ -16,9 +16,9 @@ use crate::web::{self, At, act, icon, icon_link, menu};
 use crate::{add, server, util};
 
 pub const FILES: [(&str, &str, &[u8]); 3] = [
-    ("/reading.css", "text/css; charset=utf-8", include_bytes!("../web/reading.css")),
-    ("/marks.js", "text/javascript; charset=utf-8", include_bytes!("../web/marks.js")),
-    ("/feeds/article.js", "text/javascript; charset=utf-8", include_bytes!("../web/article.js")),
+    ("/reading.css", "text/css; charset=utf-8", crate::packed!("reading.css")),
+    ("/marks.js", "text/javascript; charset=utf-8", crate::packed!("marks.js")),
+    ("/feeds/article.js", "text/javascript; charset=utf-8", crate::packed!("article.js")),
 ];
 
 /// Articles show pictures, sounds and films from elsewhere, and players in
