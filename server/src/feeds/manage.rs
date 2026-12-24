@@ -488,18 +488,19 @@ pub fn articles(app: &Rss, user: &Arc<User>, text: &str, starred: bool) -> Resul
             other => other.get("content").str(),
         });
         let body = body.into_iter().find(|b| !b.is_empty()).unwrap_or("");
-        let (mut read, mut star, mut names, mut tags) = (None, starred, vec![], vec![]);
+        let (mut read, mut star, mut names, mut tags) = (false, false, vec![], vec![]);
         for word in item.get("categories").items().map(Val::str) {
             let state = word.strip_prefix("user/").and_then(|w| w.split_once('/')).map(|w| w.1);
             match state {
                 Some("state/com.google/starred") => star = true,
-                Some("state/com.google/read") => read = Some(true),
-                Some("state/com.google/unread") => read = Some(false),
+                Some("state/com.google/read") => read = true,
                 Some(s) if s.starts_with("label/") => names.push(s[6..].to_string()),
                 Some(_) => {}
                 None => tags.push(escape(word)),
             }
         }
+        // A list of starred articles has those with labels too.
+        star |= starred && names.is_empty();
         let published = item.get("published");
         let date =
             ["timestampUsec", "crawlTimeMsec"].iter().find_map(|n| item.get(n).text().parse::<i64>().ok());
@@ -510,12 +511,12 @@ pub fn articles(app: &Rss, user: &Arc<User>, text: &str, starred: bool) -> Resul
         let base = if store::web(link) { link } else { given };
         let mut one = Item {
             link: escape(&pure::whole(link, given).filter(|_| store::web(link)).unwrap_or_default()),
-            title: escape(get("title")),
+            title: escape(&plain(get("title"))),
             content: pure::pure(body, base),
-            author: parse::author(&escape(&match item.get("author") {
+            author: parse::author(&escape(&plain(&match item.get("author") {
                 Val::Str(name) => name.clone(),
                 other => other.get("name").text(),
-            })),
+            }))),
             tags: parse::tags(&tags),
             ..Item::default()
         };
@@ -536,7 +537,7 @@ pub fn articles(app: &Rss, user: &Arc<User>, text: &str, starred: bool) -> Resul
             date,
             now,
             hash,
-            read.unwrap_or(true),
+            read,
             star,
             feed,
             one.tags

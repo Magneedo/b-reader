@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::{Accounts, Me};
 use crate::http::{Req, Res, Status};
-use crate::{db, time, util};
+use crate::{db, time};
 
 /// The longest request, and what fits into one answer.
 const BODY: u64 = 4 << 20;
@@ -345,11 +345,6 @@ fn sign_in(req: &mut Req, accounts: &Accounts) -> Result<Res> {
     let device = Some(text("device").trim()).filter(|d| !d.is_empty()).unwrap_or("B-Reader");
     let token = accounts.new_device(&me, device)?;
     Ok(Res::json(&json!({ "token": token })).with("Cache-Control", "no-store"))
-}
-
-/// A new name for a mark.
-pub fn mark_id() -> String {
-    util::token(22)
 }
 
 #[cfg(test)]

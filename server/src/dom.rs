@@ -101,10 +101,6 @@ impl<'a> Dom<'a> {
         self.descendants(top).find(|&i| self.name(i) == name)
     }
 
-    pub fn child(&self, top: u32, name: &str) -> Option<u32> {
-        self.children(top).find(|&i| self.name(i) == name)
-    }
-
     /// How many elements called `name` enclose `i`.
     pub fn depth(&self, mut i: u32, name: &str) -> usize {
         let mut n = 0;

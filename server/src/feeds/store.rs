@@ -92,10 +92,6 @@ pub struct Entry {
     pub content: String,
     pub link: String,
     pub date: i64,
-    pub seen: i64,
-    /// When the article changed, and when the reader touched it.
-    pub changed: i64,
-    pub touched: i64,
     pub read: bool,
     pub star: bool,
     pub feed: i64,
@@ -608,13 +604,6 @@ impl Pick<'_> {
         Ok(stm.query_map(params_from_iter(values), |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn count(&self, db: &Connection) -> Result<i64> {
-        let (mut sql, mut values) = (String::from("SELECT count(*)"), vec![]);
-        self.conditions(&mut sql, &mut values);
-        query::refill();
-        number(db, &sql, params_from_iter(values))
-    }
-
     /// Marks them all as read or unread and says how many that changed.
     /// Articles from important feeds can be left alone.
     pub fn mark(&self, db: &Connection, read: bool, below: i64) -> Result<usize> {
@@ -677,16 +666,13 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
         author: text(r, 3),
         link: text(r, 4),
         date: int(r, 5),
-        seen: int(r, 6),
-        changed: int(r, 7),
-        touched: int(r, 8),
-        read: int(r, 9) != 0,
-        star: int(r, 10) != 0,
-        feed: int(r, 11),
-        tags: text(r, 12),
-        attrs: attrs(r, 13),
-        labels: attrs(r, 14),
-        content: text(r, 15),
+        read: int(r, 6) != 0,
+        star: int(r, 7) != 0,
+        feed: int(r, 8),
+        tags: text(r, 9),
+        attrs: attrs(r, 10),
+        labels: attrs(r, 11),
+        content: text(r, 12),
     })
 }
 
@@ -694,7 +680,7 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
 /// text: "content", "''" or a part of it.
 pub fn entries(db: &Connection, ids: &[i64], text: &str) -> Result<Vec<Entry>> {
     let mut stm = db.prepare_cached(&format!(
-        "SELECT e.id,guid,title,author,link,date,lastSeen,lastModified,lastUserModified,is_read,is_favorite,\
+        "SELECT e.id,guid,title,author,link,date,is_read,is_favorite,\
          id_feed,tags,attributes,(SELECT json_group_object(t.id,t.name) FROM entrytag et JOIN tag t \
          ON t.id=et.id_tag WHERE et.id_entry=e.id),{text} FROM json_each(?) n JOIN entry e ON e.id=n.value ORDER BY n.key"
     ))?;

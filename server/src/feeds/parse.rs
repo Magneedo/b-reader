@@ -18,8 +18,6 @@ pub struct Found {
     pub site: String,
     pub about: String,
     pub icon: String,
-    /// Where the feed says it is.
-    pub own: String,
     pub items: Vec<Item>,
 }
 
@@ -132,7 +130,6 @@ pub fn feed(xml: &str, from: &str, zone: &Zone) -> Option<Found> {
         about: tree.about(top, &base, rdf),
         icon: tree.icon(top, &base),
         site,
-        own,
         items: vec![],
     };
     for list in if top == root { vec![root] } else { vec![top, root] } {
@@ -562,7 +559,7 @@ impl<'a> Tree<'a> {
             let parts: Vec<u32> = parts.into_iter().filter(|k| !self.attr(*k, "url").is_empty()).collect();
             // They all show the same thing.
             let usual = parts.iter().find(|k| self.attr(**k, "isdefault") == "true").or(parts.first());
-            for k in usual {
+            if let Some(k) = usual {
                 add(*k, self.attr(*k, "url"), &self.given(*k, &given, base), ["filesize", "height"]);
             }
         }

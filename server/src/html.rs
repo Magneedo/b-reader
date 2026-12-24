@@ -1,6 +1,7 @@
 //! What all pages share: escaping, the policy, the files.
 
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 /// Pages load nothing but their own files and foreign pictures, and nobody may
 /// frame them.
@@ -57,7 +58,19 @@ pub fn version(body: &[u8]) -> String {
 
 /// The links to a page's own files. Their addresses change with their content,
 /// so browsers can keep them.
-pub fn links(files: &[(&str, &str, &[u8])]) -> String {
+pub fn links(files: &'static [(&str, &str, &[u8])]) -> String {
+    static KNOWN: Mutex<Vec<(usize, String)>> = Mutex::new(vec![]);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = files.as_ptr() as usize;
+    if let Some(links) = known.iter().find(|k| k.0 == at) {
+        return links.1.clone();
+    }
+    let links = make_links(files);
+    known.push((at, links.clone()));
+    links
+}
+
+fn make_links(files: &[(&str, &str, &[u8])]) -> String {
     let mut out = String::new();
     for (path, mime, body) in files {
         let to = format!("{path}?v={}", version(body));

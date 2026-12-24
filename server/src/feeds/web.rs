@@ -31,7 +31,7 @@ pub use super::article::FILES as SHARED;
 /// The most a form may send, but for files.
 const MOST: u64 = 1 << 20;
 /// Letters of a text that a list looks at, for a picture and the first words.
-const START: usize = 8000;
+const START: usize = 4000;
 /// How long somebody waits for new articles before the page goes on without.
 const PATIENCE: Duration = Duration::from_secs(25);
 
@@ -518,9 +518,10 @@ pub fn gist(html: &str) -> (String, String) {
         let Some(end) = rest.find('>') else { break };
         let tag = &rest[..end];
         rest = &rest[end + 1..];
-        let name = tag[1..].split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
+        let (open, tag_name) = (!tag.starts_with("</"), tag[1..].trim_start_matches('/'));
+        let name = tag_name.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
         match name {
-            "script" | "style" => {
+            "script" | "style" if open => {
                 rest = rest.find("</").map_or("", |at| &rest[at..]);
             }
             "img" if image.is_empty() && !tag.contains("width=\"1\"") => {

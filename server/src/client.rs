@@ -83,13 +83,6 @@ impl<'a> Call<'a> {
         }
     }
 
-    pub fn post(url: Url, kind: &str, body: impl Into<Vec<u8>>) -> Call<'a> {
-        let mut call = Call::get(url);
-        call.method = "POST";
-        call.body = body.into();
-        call.with("Content-Type", kind)
-    }
-
     pub fn with(mut self, name: &'a str, value: impl Into<String>) -> Call<'a> {
         self.head.push((name, value.into()));
         self
