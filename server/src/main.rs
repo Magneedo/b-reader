@@ -42,6 +42,7 @@ pub struct Server {
     pub accounts: Accounts,
     pub books: Arc<books::Books>,
     pub feeds: &'static feeds::Rss,
+    pub sync: sync::Sync,
 }
 
 static SERVER: OnceLock<Server> = OnceLock::new();
@@ -69,6 +70,7 @@ impl Server {
             }
             "i" | "api" | "f.php" => return self.feeds.serve(req),
             "kobo" | "opds" => return self.books.apps(req),
+            "sync" => return self.sync.serve(req, &self.accounts),
             _ => {}
         }
         // A form on another site must not act for our visitors.
@@ -144,7 +146,8 @@ fn run(args: &[String]) -> Result<()> {
     let books = books::Books::load(&data.join("library"), &data.join("books"), &data.join("cache"))?;
     let feeds = feeds::start(&data.join("feeds"))?;
     let accounts = Accounts::load(data, &books, feeds)?;
-    let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds });
+    let sync = sync::Sync::load(&data.join("server.db"))?;
+    let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds, sync });
     let given = args.get(1).map(String::as_str);
     let usual = std::env::var_os("LISTEN_FDS").is_none().then_some("127.0.0.1:8087");
     http::run(app, given.or(usual))

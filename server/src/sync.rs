@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use crate::accounts::Me;
+use crate::accounts::{Accounts, Me};
 use crate::http::{Req, Res, Status};
 use crate::{db, time, util};
 
@@ -29,7 +29,7 @@ const SKEW: i64 = 60_000;
 
 const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS sync(
-        me INTEGER NOT NULL, doc TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
+        me INTEGER NOT NULL REFERENCES account ON DELETE CASCADE, doc TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
         at INTEGER NOT NULL, n INTEGER NOT NULL, value TEXT,
         PRIMARY KEY(me, doc, kind, id)) WITHOUT ROWID;
     CREATE UNIQUE INDEX IF NOT EXISTS sync_n ON sync(me, n);
@@ -253,21 +253,32 @@ impl Sync {
         Ok(all)
     }
 
-    /// Forgets an account that is deleted.
-    pub fn forget(&self, me: i64) -> Result<()> {
-        self.db().execute("DELETE FROM sync WHERE me=?", [me])?;
-        Ok(())
+    /// Gives `to` all that `from` has, before two accounts become one.
+    pub fn join(&self, to: &Me, from: &Me) -> Result<()> {
+        let all = self.list(&format!("SELECT {COLUMNS} FROM sync WHERE me=?"), [from.id])?;
+        self.apply(to, &all).map(|_| ())
     }
 
-    /// `POST /sync`, once it is known who asks. Gives the answer and what is new
-    /// to this server.
-    pub fn serve(&self, me: &Me, req: &mut Req) -> Result<(Res, Vec<Change>)> {
+    /// "/sync" and "/sync/sign-in", for apps and for our own pages.
+    pub fn serve(&self, req: &mut Req, accounts: &Accounts) -> Result<Res> {
+        let door = match req.parts().get(1..) {
+            Some([]) => false,
+            Some([door]) if door == "sign-in" => true,
+            _ => bail!(Status(404)),
+        };
         if !req.is_post() {
             bail!(Status(405));
         }
+        if door {
+            return sign_in(req, accounts);
+        }
+        let me = match accounts.device(req)? {
+            None if req.own() => accounts.visitor(req)?,
+            me => me,
+        };
+        let Some(me) = me else { bail!(Status(401)) };
         let asked = serde_json::from_slice(&req.body(BODY)?).map_err(|_| Status(400))?;
-        let (out, taken) = self.answer(me, &asked)?;
-        Ok((Res::json(&out), taken))
+        Ok(Res::json(&self.answer(&me, &asked)?.0))
     }
 
     /// Answers a request; also gives what is new to this server, so that others
@@ -320,6 +331,16 @@ impl Sync {
     }
 }
 
+/// A name and password for a token.
+fn sign_in(req: &mut Req, accounts: &Accounts) -> Result<Res> {
+    let asked: Value = serde_json::from_slice(&req.body(64 << 10)?).map_err(|_| Status(400))?;
+    let text = |name: &str| asked[name].as_str().unwrap_or("");
+    let Some(me) = accounts.check(req, text("name"), text("password"))? else { bail!(Status(401)) };
+    let device = Some(text("device").trim()).filter(|d| !d.is_empty()).unwrap_or("B-Reader");
+    let token = accounts.new_device(&me, device)?;
+    Ok(Res::json(&json!({ "token": token })).with("Cache-Control", "no-store"))
+}
+
 /// A new name for a mark.
 pub fn mark_id() -> String {
     util::token(22)
@@ -337,7 +358,11 @@ mod tests {
 
     fn with(test: impl FnOnce(&Sync)) {
         let path = std::env::temp_dir().join(format!("b-reader-{}.db", util::token(8)));
-        test(&Sync::load(&path).unwrap());
+        let sync = Sync::load(&path).unwrap();
+        let accounts = "CREATE TABLE account(id INTEGER PRIMARY KEY); \
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION SELECT i+1 FROM n WHERE i<20) INSERT INTO account SELECT i FROM n;";
+        sync.db().execute_batch(accounts).unwrap();
+        test(&sync);
         for end in ["", "-wal", "-shm"] {
             _ = std::fs::remove_file(format!("{}{end}", path.display()));
         }
@@ -433,7 +458,9 @@ mod tests {
             sync.answer(&b, &json!({ "changes": [at(9, "mark", "m", Value::Null)] })).unwrap();
             assert_eq!(sync.of(&a, BOOK).unwrap()[0].value["note"], "a");
             assert_eq!(sync.kind(&a, "mark").unwrap().len(), 1);
-            sync.forget(1).unwrap();
+            sync.join(&b, &a).unwrap();
+            assert_eq!(all(sync, &b)[0]["value"], Value::Null);
+            sync.db().execute("DELETE FROM account WHERE id = 1", []).unwrap();
             assert_eq!((all(sync, &a).len(), all(sync, &b).len()), (0, 1));
         });
     }

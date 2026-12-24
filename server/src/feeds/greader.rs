@@ -213,13 +213,26 @@ fn authorized(app: &Rss, req: &Req) -> Result<Option<Arc<User>>> {
         bail!(Status(400));
     }
     let Some(user) = app.user(name)? else { bail!(Status(401)) };
-    if !user.conf()?.get("enabled").yes() || !util::same(&secret(app, &user)?, given) {
+    let right = util::same(&secret(app, &user)?, given) || device(name, given)?.as_ref() == Some(&user.name);
+    if !user.conf()?.get("enabled").yes() || !right {
         bail!(Status(401));
     }
     Ok(Some(user))
 }
 
+/// Whose feeds an app may read with a token of `/sync/sign-in`, that belongs to
+/// this account or folder.
+fn device(name: &str, token: &str) -> Result<Option<String>> {
+    let me = crate::server().accounts.token(token)?;
+    let same = |other: &str| other.to_lowercase() == name.trim().to_lowercase();
+    Ok(me.filter(|me| same(&me.name) || me.feeds.as_deref().is_some_and(same)).and_then(|me| me.feeds))
+}
+
 fn login(app: &Rss, req: &Req, name: &str, word: &str) -> Result<Res> {
+    // The token itself is the login, so that it ends when it is taken back.
+    if let Some(feeds) = device(name, word)? {
+        return Ok(entered(&format!("{feeds}/{word}")));
+    }
     if !is_name(name) {
         bail!(Status(400));
     }
@@ -234,9 +247,12 @@ fn login(app: &Rss, req: &Req, name: &str, word: &str) -> Result<Res> {
         bail!(Status(401));
     };
     app.keeper.welcome(req.from());
-    let auth = format!("{name}/{}", secret(app, &user)?);
+    Ok(entered(&format!("{name}/{}", secret(app, &user)?)))
+}
+
+fn entered(auth: &str) -> Res {
     let body = format!("SID={auth}\nLSID=null\nAuth={auth}\n");
-    Ok(Res::new(200, "text/plain; charset=UTF-8", body.into_bytes()))
+    Res::new(200, "text/plain; charset=UTF-8", body.into_bytes())
 }
 
 /// What changes must carry; as long as Google's was.
