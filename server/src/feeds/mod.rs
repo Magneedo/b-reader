@@ -8,6 +8,7 @@ mod greader;
 mod icons;
 mod manage;
 mod parse;
+mod place;
 mod pure;
 mod query;
 mod regex;
@@ -86,6 +87,7 @@ impl Args {
 
 /// Opens the feeds and keeps fetching them. They live as long as the program.
 pub fn start(data: &Path) -> Result<&'static Rss> {
+    place::begin(data)?;
     let app = Rss::load(data)?;
     if let Ok(list) = std::fs::read_to_string(app.data.join("force-https.txt")) {
         _ = pure::ALSO_SECURE.set(list);
@@ -143,6 +145,10 @@ impl Rss {
 
     pub fn system(&self) -> Result<Arc<Conf>> {
         current(&self.system, &self.data.join("config.php"), conf::SYSTEM)
+    }
+
+    pub fn change(&self, how: impl FnOnce(&mut Val)) -> Result<()> {
+        change(&self.system, &self.data.join("config.php"), conf::SYSTEM, how)
     }
 
     /// Everybody who has a place here, the usual user first.

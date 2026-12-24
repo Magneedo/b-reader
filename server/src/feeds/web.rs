@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 
+use super::place;
 use crate::accounts::Me;
 use crate::http::{Req, Res};
 use crate::web::{self, At};
@@ -22,6 +23,11 @@ pub fn found(_me: Option<&Me>, _words: &str, _most: i64) -> Result<String> {
 }
 
 /// Makes a place for the feeds of a new account and tells its folder.
-pub fn add(_name: &str, _word: &str) -> Result<Option<String>> {
-    Ok(None)
+pub fn add(name: &str, word: &str) -> Result<Option<String>> {
+    place::add(crate::server().feeds, name, word).map(Some)
+}
+
+/// Deletes the feeds of an account that goes.
+pub fn remove(folder: &str) -> Result<()> {
+    place::remove(crate::server().feeds, folder)
 }
