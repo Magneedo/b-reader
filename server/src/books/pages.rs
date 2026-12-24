@@ -271,6 +271,31 @@ impl Books {
         Ok(self::page(me, shelf.as_ref().map_or("Library", |s| &s.name), &out))
     }
 
+    /// The first books with these words, for the page that searches everything.
+    pub fn found(&self, me: Option<&crate::accounts::Me>, words: &str) -> Result<String> {
+        const MOST: i64 = 12;
+        let Some(me) = &self.who(me)? else { return Ok(String::new()) };
+        let look = Look(vec![("q".into(), words.into())]);
+        let db = self.db()?;
+        let asked = Asked::read(&look, me, &library::shown_columns(&db, me)?)?;
+        let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
+        let what = What { filter: &asked.filter, args: &args, archived: true, ..What::default() };
+        let total = library::count(&db, me, &what)?;
+        if total == 0 {
+            return Ok(String::new());
+        }
+        let mut books = library::list(&db, me, &what, SORTS[1].2, MOST, 0, false)?;
+        library::mark(&db, me, &mut books)?;
+        let all = match total > MOST {
+            true => format!("<a class=\"button\" href=\"{}\">All {total}</a>", esc(&look.with("page", ""))),
+            false => String::new(),
+        };
+        Ok(format!(
+            "<section aria-labelledby=\"books\"><div class=\"bar\"><h2 id=\"books\">Books</h2>{all}</div>{}</section>",
+            grid(me, &books, false)
+        ))
+    }
+
     /// What narrows the list, each with a way to take it off.
     fn filters(
         &self,

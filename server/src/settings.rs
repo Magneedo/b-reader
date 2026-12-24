@@ -437,7 +437,6 @@ fn delete(me: &Me, id: i64) -> Result<Res> {
     if let Some(user) = it.books {
         app.books.delete_user(user)?;
     }
-    app.sync.forget(id)?;
     app.accounts.remove(id)?;
     Ok(said("/settings/accounts", &format!("The account {} is gone.", it.name)))
 }

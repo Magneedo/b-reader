@@ -6,6 +6,7 @@ mod fetch;
 mod fever;
 mod greader;
 mod icons;
+mod manage;
 mod parse;
 mod pure;
 mod query;
@@ -19,7 +20,7 @@ mod xpath;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Result, bail};
 use rusqlite::Connection;
@@ -35,6 +36,8 @@ pub struct Rss {
     keeper: Keeper,
     system: Mutex<Arc<Conf>>,
     users: Mutex<HashMap<String, Arc<User>>>,
+    /// Whether feeds should be fetched now, and what wakes the one who does.
+    hurry: (Mutex<bool>, Condvar),
 }
 
 pub struct User {
@@ -132,6 +135,7 @@ impl Rss {
             keeper: Keeper::default(),
             system: Mutex::default(),
             users: Mutex::default(),
+            hurry: Default::default(),
         };
         app.system()?;
         Ok(app)

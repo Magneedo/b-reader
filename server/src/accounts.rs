@@ -211,6 +211,11 @@ impl Accounts {
         Ok(Some(me))
     }
 
+    /// Whose app this token belongs to.
+    pub fn token(&self, token: &str) -> Result<Option<Me>> {
+        self.session(token, true)
+    }
+
     /// Who uses the web app, from its cookie.
     pub fn visitor(&self, req: &Req) -> Result<Option<Me>> {
         req.cookie(COOKIE).map_or(Ok(None), |token| self.session(token, false))
@@ -388,6 +393,7 @@ impl Accounts {
         {
             bail!(Status(400));
         }
+        crate::server().sync.join(to, from)?;
         let mut db = lock(&self.db);
         let db = db.transaction()?;
         db.execute("DELETE FROM account WHERE id = ?", [from.id])?;

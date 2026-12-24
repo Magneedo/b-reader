@@ -7,7 +7,7 @@ use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, params, params_from_iter};
@@ -16,7 +16,7 @@ use super::ask::{self, Web};
 use super::conf::Val;
 use super::parse::{self, Found, Item};
 use super::store::{self, Category, Feed, head};
-use super::{Rss, Site, User, greader, icons, lock, plain, query, scrape, share, view};
+use super::{Rss, Site, User, greader, icons, lock, manage, plain, query, scrape, share, view};
 use crate::{clean, time, util};
 
 /// Which feeds to fetch.
@@ -122,14 +122,24 @@ pub fn refresh(app: &Rss, user: &Arc<User>, which: Which) -> Result<Option<Outco
 /// Looks every few minutes whose feeds are due. How often each one is asked is
 /// in its settings: once an hour unless they say something else.
 pub fn rounds(app: &Rss) {
+    let mut pause = 60;
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(60));
+        let (hurry, bell) = &app.hurry;
+        let wait = std::time::Duration::from_secs(pause);
+        let woken = bell.wait_timeout_while(lock(hurry), wait, |hurry| !*hurry);
+        *woken.unwrap_or_else(PoisonError::into_inner).0 = false;
+        pause = 300;
         let round = std::panic::AssertUnwindSafe(|| everybody(app));
         if !matches!(std::panic::catch_unwind(round), Ok(Ok(()))) {
             eprintln!("<4>a round of the feeds went wrong");
         }
-        std::thread::sleep(std::time::Duration::from_secs(240));
     }
+}
+
+/// Starts the next round now.
+pub fn soon(app: &Rss) {
+    *lock(&app.hurry.0) = true;
+    app.hurry.1.notify_one();
 }
 
 /// What the timer does: everybody's feeds whose time has come.
@@ -144,6 +154,9 @@ pub fn everybody(app: &Rss) -> Result<()> {
         let away = name != system.get("default_user").str() && idle.is_some_and(|n| last < time::now() - n);
         if away || !user.conf()?.get("enabled").yes() {
             continue;
+        }
+        if let Err(e) = manage::follow(app, &user, None) {
+            eprintln!("<4>cannot follow the lists of a user: {e:#}");
         }
         match refresh(app, &user, Which::Due) {
             Ok(Some(o)) if std::io::stdout().is_terminal() => {
@@ -253,8 +266,9 @@ impl Run {
         }
         if reply.status == 410 {
             // It is gone for good, so nobody asks again.
-            let sql = "UPDATE feed SET ttl=-max(abs(ttl),1) WHERE id=?";
-            lock(&self.db).execute(sql, [feed.id])?;
+            let usual = self.site.conf.get("ttl_default").int().unwrap_or(3600);
+            let ttl = manage::pause(feed.ttl, usual, true);
+            lock(&self.db).execute("UPDATE feed SET ttl=? WHERE id=?", [ttl, feed.id])?;
         }
         if !matches!(reply.status, 200 | 207..=299) {
             bail!("{}", ask::said(reply.status));

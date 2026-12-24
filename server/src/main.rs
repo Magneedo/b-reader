@@ -72,7 +72,7 @@ impl Server {
             }
             "i" | "api" | "f.php" => return self.feeds.serve(req),
             "kobo" | "opds" => return self.books.apps(req),
-            "sync" => return self.sync(req, parts.get(1).map_or("", String::as_str)),
+            "sync" => return self.sync.serve(req, &self.accounts),
             _ => {}
         }
         // A form on another site must not act for our visitors.
@@ -104,6 +104,7 @@ impl Server {
             }
             "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
             "feeds" => feeds::web::serve(req, me),
+            "search" => self.search(req, me),
             "settings" => settings::serve(req, me),
             // Addresses of the old programs.
             "login" => Ok(Res::redirect("/sign-in")),
@@ -113,24 +114,32 @@ impl Server {
         }
     }
 
-    /// What B-Reader's apps keep in step; `docs/sync.md` tells how.
-    fn sync(&self, req: &mut Req, what: &str) -> Result<Res> {
-        if what == "sign-in" && req.is_post() {
-            let asked = req.json()?;
-            let get = |name: &str| asked[name].as_str().unwrap_or("");
-            let me = self.accounts.check(req, get("name"), get("password"))?.ok_or(Status(401))?;
-            let token = self.accounts.new_device(&me, get("device"))?;
-            return Ok(Res::json(&serde_json::json!({"token": token})));
+    /// Books and articles with the same words.
+    fn search(&self, req: &Req, me: Option<&Me>) -> Result<Res> {
+        let words = req.arg("q").unwrap_or_default();
+        let words = words.trim();
+        let mut out = format!(
+            "<div class=\"bar\"><form role=\"search\"><label class=\"search\">{}<input type=\"search\" name=\"q\" value=\"{}\" \
+             placeholder=\"Search books and articles\" aria-label=\"Search books and articles\" maxlength=\"200\"{}></label></form></div>",
+            web::icon("search"),
+            html::esc(words),
+            if words.is_empty() { " autofocus" } else { "" }
+        );
+        if words.is_empty() {
+            out += &web::empty("search", "Find a book or an article.");
+        } else {
+            let (books, articles) = (self.books.found(me, words)?, feeds::web::found(me, words, 30)?);
+            if books.is_empty() && articles.is_empty() {
+                out += &web::empty("search", &format!("Nothing found for “{words}”."));
+            }
+            out += &books;
+            if !articles.is_empty() {
+                out += "<section aria-labelledby=\"articles\"><div class=\"bar\"><h2 id=\"articles\">Articles</h2></div><ul class=\"rows\">";
+                out += &articles;
+                out += "</ul></section>";
+            }
         }
-        // The web reader comes with its cookie, apps with their token.
-        let me = match self.accounts.device(req)? {
-            None if req.own() => self.accounts.visitor(req)?,
-            me => me,
-        };
-        let me = me.ok_or(Status(401))?;
-        let (res, news) = self.sync.serve(&me, req)?;
-        self.books.told(&me, &news)?;
-        Ok(res)
+        Ok(web::page_with(me, web::At::Search, "Search", &out, "", &books::pages::FILES))
     }
 
     /// Takes in what happened here, for all devices of this account.
