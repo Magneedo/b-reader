@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 
 use super::conf::{Val, quote};
 use super::icons::icon;
 use super::query::Query;
 use super::store::{self, Category, Entry, Feed, Of, Pick};
-use super::{Args, Rss, User, crypt, escape, is_name, plain, share};
+use super::{Args, Rss, User, crypt, escape, fetch, is_name, manage, plain, share};
 use crate::http::{Req, Res, Status};
 use crate::{add, time, util};
 
@@ -701,18 +701,100 @@ fn mark_all(user: &User, stream: &str, until: &str) -> Result<Res> {
     plain_ok()
 }
 
-fn edit(_app: &Rss, _user: &User, _ask: &Ask) -> Result<Res> {
-    bail!(Status(501))
+/// Subscribes, leaves, renames or moves feeds. The last one named goes first,
+/// and the first thing that fails ends it.
+fn edit(app: &Rss, user: &Arc<User>, ask: &Ask) -> Result<Res> {
+    let either = |name: &str| match ask.form.all(name) {
+        all if all.is_empty() => ask.args.find(name).map(|v| vec![v.to_string()]).unwrap_or_default(),
+        all => all,
+    };
+    let (names, titles, action) = (either("s"), either("t"), ask.any("ac").unwrap_or(""));
+    if names.is_empty() || !["subscribe", "unsubscribe", "edit"].contains(&action) {
+        bail!(Status(400));
+    }
+    let site = app.site(user.clone())?;
+    let folder = |text: &str| {
+        let rest = text.strip_prefix("user/")?;
+        let (name, label) = rest.split_once("/label/")?;
+        (name == "-" || name == user.name).then(|| escape(label))
+    };
+    let to = match (folder(ask.any("a").unwrap_or("")), folder(ask.any("r").unwrap_or(""))) {
+        (Some(name), _) => Some(manage::category(&user.db(), &site, &name)?.unwrap_or(store::DEFAULT)),
+        (None, Some(_)) => Some(store::DEFAULT),
+        _ => None,
+    };
+    for (i, name) in names.iter().enumerate().rev() {
+        let mut name = name.as_str();
+        if !name.starts_with("feed/") {
+            continue;
+        }
+        while let Some(rest) = name.strip_prefix("feed/") {
+            name = rest;
+        }
+        let title = titles.get(i).map(|t| escape(t.trim())).filter(|t| !t.is_empty());
+        if action == "subscribe" {
+            let Ok(found) = manage::look(app, user, name) else { bail!(Status(400)) };
+            let mut feed = found.feed;
+            feed.category = to.unwrap_or(store::DEFAULT);
+            feed.name = title.unwrap_or(feed.name);
+            if manage::subscribe(app, user, feed).is_err() {
+                bail!(Status(400));
+            }
+            continue;
+        }
+        let feed = match name.parse::<i64>() {
+            Ok(id) => store::feed_by_id(&user.db(), id)?,
+            Err(_) => store::feed_by_url(&user.db(), &escape(name))?,
+        };
+        let Some(mut feed) = feed else {
+            // One that is gone already needs no new name.
+            if action == "edit" && name.parse::<i64>().is_ok() {
+                continue;
+            }
+            bail!(Status(400))
+        };
+        if action == "unsubscribe" {
+            manage::unsubscribe(app, user, feed.id)?;
+            continue;
+        }
+        feed.category = to.unwrap_or(feed.category);
+        feed.name = title.unwrap_or(feed.name);
+        store::save_feed(&user.db(), &mut feed)?;
+    }
+    plain_ok()
 }
 
-fn add(_app: &Rss, _user: &User, _url: &str) -> Result<Res> {
-    bail!(Status(501))
+fn add(app: &Rss, user: &Arc<User>, url: &str) -> Result<Res> {
+    let url = url.strip_prefix("feed/").unwrap_or(url);
+    let done = manage::look(app, user, url).and_then(|found| {
+        let id = manage::subscribe(app, user, found.feed)?;
+        store::feed_by_id(&user.db(), id)?.context("the feed is gone again")
+    });
+    let answer = match done {
+        Ok(feed) => Val::from([
+            ("numResults", 1.into()),
+            ("query", (&*feed.url).into()),
+            ("streamId", format!("feed/{}", feed.id).into()),
+            ("streamName", feed.title().into()),
+        ]),
+        Err(e) => Val::from([("numResults", 0.into()), ("error", format!("{e:#}").into())]),
+    };
+    json(answer.json())
 }
 
-fn export(_app: &Rss, _user: &User) -> Result<Res> {
-    bail!(Status(501))
+fn export(app: &Rss, user: &Arc<User>) -> Result<Res> {
+    let site = app.site(user.clone())?;
+    let list = share::opml(site.system.get("title").str(), &store::tree(&user.db())?, None, true, true);
+    let day = site.zone.date(time::now());
+    let name = format!("feeds_{}-{:02}-{:02}.opml.xml", day.year, day.month, day.day);
+    Ok(Res::xml("application/xml; charset=UTF-8", list).attach(&name))
 }
 
-fn import(_app: &Rss, _user: &User, _list: &[u8]) -> Result<Res> {
-    bail!(Status(501))
+fn import(app: &Rss, user: &Arc<User>, list: &[u8]) -> Result<Res> {
+    if manage::import(app, user, &crate::text::decode(list, None))?.is_none() {
+        bail!(Status(400));
+    }
+    // Many feeds take their time; the app need not wait for them.
+    fetch::soon(app);
+    plain_ok()
 }
