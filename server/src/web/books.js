@@ -6,11 +6,20 @@
 	const tiles = [...document.querySelectorAll(".books a:first-child")];
 	const go = by => () => {
 		const at = tiles.indexOf(document.activeElement);
-		const across = tiles.filter(t => t.offsetTop === tiles[0].offsetTop && t.parentNode.offsetTop === tiles[0].parentNode.offsetTop).length;
-		const to = at < 0 ? 0 : at + (Math.abs(by) === 2 ? Math.sign(by) * across : by);
-		tiles[Math.max(0, Math.min(to, tiles.length - 1))]?.focus();
+		tiles[at < 0 ? 0 : Math.max(0, Math.min(at + by, tiles.length - 1))].focus();
 	};
-	if (tiles.length) Object.assign(keys, { ArrowRight: go(1), ArrowLeft: go(-1), ArrowDown: go(2), ArrowUp: go(-2) });
+	// The one below or above, also in another row of books.
+	const row = by => () => {
+		const at = document.activeElement.getBoundingClientRect();
+		if (!tiles.includes(document.activeElement)) return go(0)();
+		const far = t => {
+			const box = t.getBoundingClientRect(), down = (box.top - at.top) * by;
+			return down > 1 ? down * 9 + Math.abs(box.left - at.left) : Infinity;
+		};
+		const next = tiles.reduce((a, b) => (far(b) < far(a) ? b : a));
+		if (far(next) < Infinity) next.focus();
+	};
+	if (tiles.length) Object.assign(keys, { ArrowRight: go(1), ArrowLeft: go(-1), ArrowDown: row(1), ArrowUp: row(-1) });
 	const details = tile => tile?.parentNode.querySelector(".icon");
 	keys.x = () => details(document.activeElement)?.click();
 	keys.s = () => $(".bar a[href*='select=']")?.click();

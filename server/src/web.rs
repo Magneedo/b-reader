@@ -107,9 +107,14 @@ pub fn page_with(me: Option<&Me>, at: At, title: &str, body: &str, class: &str, 
         say => format!("<p>{}</p>", esc(say)),
     };
     out += &symbols(&[&nav, body]);
+    // Screen readers go by headings, also where the page needs none to be seen.
+    let heading = match body.contains("<h1") {
+        true => String::new(),
+        false => format!("<h1 class=\"off\">{}</h1>", esc(&title)),
+    };
     add!(
         out,
-        "{nav}<main id=\"main\">{body}</main><div id=\"toast\" role=\"status\">{toast}</div></body></html>"
+        "{nav}<main id=\"main\">{heading}{body}</main><div id=\"toast\" role=\"status\">{toast}</div></body></html>"
     );
     let res = Res::html(out);
     if say.is_empty() { res } else { res.cookie("say", "", Some(0)) }

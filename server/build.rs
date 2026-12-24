@@ -17,7 +17,7 @@ fn main() {
         for byte in &data {
             crc ^= *byte as u32;
             for _ in 0..8 {
-                crc = crc >> 1 ^ (crc & 1) * 0xedb8_8320;
+                crc = (crc >> 1) ^ ((crc & 1) * 0xedb8_8320);
             }
         }
         let mut gz = vec![31, 139, 8, 0, 0, 0, 0, 0, 2, 255];
