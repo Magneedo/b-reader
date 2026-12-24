@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
+use std::path::Path;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -279,6 +280,17 @@ fn contents(zip: &Zip) -> Result<Value> {
         }
     }
     Ok(json!({"spine": spine, "toc": toc.list, "rtl": rtl, "fixed": fixed}))
+}
+
+/// The place in the spine of a file as Kobos name it: "OEBPS!Text/a.xhtml#x".
+pub fn chapter_of(path: &Path, source: &str) -> Result<Option<usize>> {
+    let name = source.split('#').next().unwrap_or("").replace('!', "/");
+    let package = Package::read(&Zip::open(path)?)?;
+    let same = |i: &usize| {
+        let path = &package.items[*i].path;
+        *path == name || name.ends_with(&format!("/{path}")) || path.ends_with(&format!("/{name}"))
+    };
+    Ok(package.spine.iter().position(same).filter(|_| !name.is_empty()))
 }
 
 struct Toc<'a> {
