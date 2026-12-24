@@ -13,9 +13,11 @@ use serde_json::{Value, json};
 
 use super::library::{self, Book, NEVER, moment, now, stamp};
 use super::{Books, Db, Me, files, shelves, uuid, uuid4};
+use crate::accounts;
 use crate::add;
 use crate::client::{Call, Reply};
 use crate::http::{Req, Res, Status};
+use crate::sync::Change;
 use crate::util::{self, Url};
 
 const PICTURES: &str = "https://cdn.kobo.com/book-images";
@@ -342,6 +344,10 @@ impl Books {
         let results = learn(&db, &state, &sent["ReadingStates"][0]).ok_or(Status(400))??;
         db.commit()?;
         let state = states(&db, me, &[book.id])?.remove(&book.id).ok_or(Status(500))?;
+        drop(db);
+        if let Some(account) = crate::server().accounts.of_books(me.user.id)? {
+            crate::server().sync.apply(&account, &self.news(&account, Some(book.id))?)?;
+        }
         let mut result = json!({
             "EntitlementId": id,
             "LastModified": time(state.changed),
@@ -351,6 +357,69 @@ impl Books {
             result[name] = json!({"Result": "Success"});
         }
         Ok(answer(&json!({"RequestResult": "Success", "UpdateResults": [result]})))
+    }
+
+    /// What the rows of Calibre-Web know better than the other devices of this
+    /// account: finished books, and where a Kobo is.
+    pub fn news(&self, account: &accounts::Me, only: Option<i64>) -> Result<Vec<Change>> {
+        let (Some(user), Some(me)) = (account.books, &self.who(Some(account))?) else { return Ok(vec![]) };
+        let sql = "SELECT 'book:' || lower(b.uuid) AS doc, r.read_status, r.last_modified, m.last_modified,
+                m.progress_percent, m.content_source_progress_percent, m.location_value, m.location_type,
+                m.location_source, f.value, f.at, p.at, b.id, m.progress_percent NOT NULL
+            FROM book_read_link r JOIN lib.books b ON b.id = r.book_id
+            LEFT JOIN kobo_reading_state s ON s.user_id = r.user_id AND s.book_id = r.book_id
+            LEFT JOIN kobo_bookmark m ON m.kobo_reading_state_id = s.id
+            LEFT JOIN own.sync f ON f.me = ?1 AND f.kind = 'finished' AND f.id = '' AND f.doc = 'book:' || lower(b.uuid)
+            LEFT JOIN own.sync p ON p.me = ?1 AND p.kind = 'place' AND p.id = '' AND p.doc = 'book:' || lower(b.uuid)
+            WHERE r.user_id = ?2 AND (?3 IS NULL OR r.book_id = ?3)";
+        let db = self.db()?;
+        let mut stmt = db.prepare_cached(sql)?;
+        let mut rows = stmt.query(params![account.id, user, only])?;
+        let (mut out, mut places) = (vec![], vec![]);
+        while let Some(r) = rows.next()? {
+            let doc: String = r.get(0)?;
+            // In ms, as the devices count.
+            let at = |i: usize| {
+                Ok::<_, rusqlite::Error>(moment(&r.get::<_, Option<String>>(i)?.unwrap_or_default()) / 1000)
+            };
+            let mut change = |kind: &str, at: i64, value: Value| {
+                out.push(Change { at, ..Change::new(&doc, kind, "", value) });
+                out.len() - 1
+            };
+            let (done, known) = (r.get::<_, i64>(1)? == 1, r.get::<_, Option<String>>(9)?.is_some());
+            if done != known && at(2)? > r.get::<_, Option<i64>>(10)?.unwrap_or(0) {
+                change("finished", at(2)?, if done { true.into() } else { Value::Null });
+            }
+            if r.get(13)? && at(3)? > r.get::<_, Option<i64>>(11)?.unwrap_or(0) {
+                let part = |i: usize| {
+                    Ok::<_, rusqlite::Error>(
+                        (r.get::<_, Option<f64>>(i)?.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0),
+                    )
+                };
+                let text = |i: usize| r.get::<_, Option<String>>(i);
+                let own = json!({"value": text(6)?, "type": text(7)?, "source": text(8)?});
+                let place = json!({"all": part(4)?, "f": part(5)?, "by": "kobo", "own": own});
+                places.push((
+                    change("place", at(3)?, place),
+                    r.get::<_, i64>(12)?,
+                    text(8)?.unwrap_or_default(),
+                ));
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        // Which chapter that is, only the book can tell.
+        for (i, id, source) in places {
+            let book = library::by_id(&db, me, id)?;
+            let file =
+                book.as_ref().and_then(|b| Some(self.file(b, b.format("KEPUB").or(b.format("EPUB"))?)));
+            let value = &mut out[i].value;
+            match file.and_then(|f| super::reader::chapter_of(&f, &source).ok()?) {
+                Some(c) => value["c"] = c.into(),
+                None => drop(value.as_object_mut().and_then(|v| v.remove("f"))),
+            }
+        }
+        Ok(out)
     }
 
     /// Deleting on the reader archives here.

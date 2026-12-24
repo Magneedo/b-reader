@@ -122,7 +122,7 @@ impl Server {
 
     /// Books and articles with the same words.
     fn search(&self, req: &Req, me: Option<&Me>) -> Result<Res> {
-        let words = req.arg("q").unwrap_or_default();
+        let words = req.arg("q").or(req.arg("query")).unwrap_or_default();
         let words = words.trim();
         let mut out = format!(
             "<div class=\"bar\"><form role=\"search\"><label class=\"search\">{}<input type=\"search\" name=\"q\" value=\"{}\" \
@@ -193,6 +193,10 @@ fn run(args: &[String]) -> Result<()> {
     let feeds = feeds::start(&data.join("feeds"))?;
     let accounts = Accounts::load(data, &books, feeds)?;
     let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds, sync });
+    // What the old programs or a Kobo wrote while nobody told the other devices.
+    for me in app.accounts.all()? {
+        app.sync.apply(&me, &app.books.news(&me, None)?)?;
+    }
     let given = args.get(1).map(String::as_str);
     let usual = std::env::var_os("LISTEN_FDS").is_none().then_some("127.0.0.1:8087");
     http::run(app, given.or(usual))
