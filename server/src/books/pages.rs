@@ -1,53 +1,118 @@
-//! The pages to look around: covers in lists, names, search, one book.
+//! The library: covers with a search, filters and orders, names to filter by,
+//! and one book.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::ToSql;
 
-use super::library::{self, ALL, Book, Column, GROUPS, Group, ORDERS, What, written};
-use super::people::{
-    self, ADMIN, ARCHIVED, DOWNLOAD, DOWNLOADED, EDIT, HOT, RANDOM, RANDOM_ROW, RATED, READ, TABLE, UPLOAD,
-    VIEW,
-};
+use super::library::{self, Book, Column, GROUPS, Group, What, written};
+use super::people::{DOWNLOAD, EDIT, UPLOAD, VIEW};
 use super::reader::readable;
 use super::search::Asked;
 use super::shelves::{self, Shelf};
-use super::{Books, Db, Me, number};
-use crate::html::{self, Page, esc};
+use super::{Books, Db, Me, languages};
+use crate::html::esc;
 use crate::http::{Req, Res, Status};
-use crate::{add, clean, util};
+use crate::web::{self, At, act, icon, icon_link, menu, segments};
+use crate::{add, clean, time, util};
 
-pub const FILES: [(&str, &str, &[u8]); 4] = [
-    html::SHARED[0],
-    html::SHARED[1],
+pub const FILES: [(&str, &str, &[u8]); 2] = [
     ("/books.css", "text/css; charset=utf-8", include_bytes!("../web/books.css")),
     ("/books.js", "text/javascript; charset=utf-8", include_bytes!("../web/books.js")),
 ];
 
-/// The lists of books besides the first page: who sees them, address, words.
-const LISTS: [(i64, &str, &str); 7] = [
-    (HOT, "hot", "Popular"),
-    (RATED, "rated", "Top rated"),
-    (RANDOM, "discover", "Discover"),
-    (READ, "unread", "Unread"),
-    (READ, "read", "Read"),
-    (ARCHIVED, "archived", "Archived"),
-    (DOWNLOADED, "download", "Downloaded"),
+pub const KEYS: [(&str, &str); 3] = [
+    ("Arrows, Enter", "Choose and open a book"),
+    ("x", "Book details and actions"),
+    ("s", "Select several books"),
 ];
 
-/// Text in an attribute or address of a page.
-fn to(parts: &[&str]) -> String {
-    parts.iter().map(|p| format!("/{}", util::encode(p))).collect()
+/// Name in addresses, words, SQL. Those with an "own" need an account.
+const SORTS: [(&str, &str, &str); 11] = [
+    ("recent", "Recently read", "r.at DESC NULLS LAST, b.timestamp DESC"),
+    ("new", "Newest first", "b.timestamp DESC"),
+    ("title", "Title", "b.sort"),
+    ("author", "Author", "b.author_sort, s.name, b.series_index"),
+    ("series", "Series", "s.name IS NULL, s.sort, b.series_index"),
+    ("shelf", "Order on the shelf", "h.\"order\""),
+    (
+        "rating",
+        "Best rated",
+        "(SELECT r.rating FROM books_ratings_link l JOIN ratings r ON r.id = l.rating WHERE l.book = b.id) DESC NULLS LAST, b.sort",
+    ),
+    ("popular", "Most downloaded", "d.n DESC NULLS LAST, b.sort"),
+    ("published", "Published last", "b.pubdate DESC"),
+    ("old", "Oldest first", "b.timestamp"),
+    ("random", "By chance", "random()"),
+];
+
+/// Which books: name in addresses, words, whether it needs an account.
+const SHOWS: [(&str, &str, bool); 7] = [
+    ("", "All", false),
+    ("reading", "Reading", true),
+    ("finished", "Finished", true),
+    ("favorites", "Favorites", true),
+    ("unread", "Not started", true),
+    ("downloaded", "Downloaded by me", true),
+    ("archived", "Archived", true),
+];
+
+/// Words for one name of a group, for lists of filters.
+const ONE: [(&str, &str); 7] = [
+    ("author", "Author"),
+    ("series", "Series"),
+    ("category", "Tag"),
+    ("publisher", "Publisher"),
+    ("language", "Language"),
+    ("ratings", "Rating"),
+    ("formats", "File type"),
+];
+
+fn one(key: &str) -> &'static str {
+    ONE.iter().find(|o| o.0 == key).map_or("", |o| o.1)
 }
 
-/// An address on this site that came with a request, for the way back.
-pub fn local(to: &str) -> &str {
-    let odd = to.starts_with("//") || to.contains(['\\', '\r', '\n', '\t']);
-    if to.starts_with('/') && !odd { to } else { "/" }
+/// What the address of the library says.
+#[derive(Clone, Default)]
+pub struct Look(pub Vec<(String, String)>);
+
+impl Look {
+    pub fn of(req: &Req) -> Look {
+        Look(req.args().into_iter().filter(|a| !a.1.trim().is_empty()).collect())
+    }
+
+    pub fn get(&self, name: &str) -> &str {
+        self.0.iter().find(|a| a.0 == name).map_or("", |a| a.1.trim())
+    }
+
+    /// The address with one thing changed; "" takes it out. Another choice
+    /// starts on the first page.
+    pub fn with(&self, name: &str, value: &str) -> String {
+        let mut all: Vec<_> = self.0.iter().filter(|a| a.0 != name && a.0 != "page").collect();
+        let new = (name.to_string(), value.to_string());
+        if !value.is_empty() {
+            all.push(&new);
+        }
+        let query = util::query(all.iter().map(|a| (a.0.as_str(), a.1.as_str())));
+        if query.is_empty() { "/library".into() } else { format!("/library?{query}") }
+    }
+
+    /// As fields for a form, but for these.
+    pub fn hidden(&self, but: &[&str]) -> String {
+        let mut out = String::new();
+        for (name, value) in self.0.iter().filter(|a| a.0 != "page" && !but.contains(&a.0.as_str())) {
+            add!(out, "<input type=\"hidden\" name=\"{}\" value=\"{}\">", esc(name), esc(value));
+        }
+        out
+    }
 }
 
-/// Goes on to `to` and says something there. A leading "!" marks bad news.
-pub fn say(to: impl Into<String>, words: &str) -> Res {
-    Res::redirect(to).cookie("note", &util::encode(words), None)
+/// A page of the library in the frame.
+pub fn page(me: &Me, title: &str, body: &str) -> Res {
+    web::page_with(me.account.as_ref(), At::Library, title, body, "library", &FILES)
+}
+
+pub fn title(name: &str, more: &str) -> String {
+    format!("<div class=\"title\"><h1>{}</h1>{more}</div>", esc(name))
 }
 
 /// One mebibyte is "1.0 MB".
@@ -55,22 +120,16 @@ pub fn size(bytes: i64) -> String {
     util::size(bytes.max(0) as u64)
 }
 
-/// A form that is only a button.
-pub fn button(action: &str, class: &str, more: &str, words: &str) -> String {
-    format!(
-        "<form method=\"post\" action=\"{action}\"><button class=\"{class}\"{more}>{words}</button></form>"
-    )
+pub fn count(n: i64) -> String {
+    format!("{n} {}", if n == 1 { "book" } else { "books" })
 }
 
-pub fn cover(b: &Book, sizes: &str, more: &str) -> String {
+pub fn cover(b: &Book, size: &str, more: &str) -> String {
     if !b.cover {
-        return format!("<span class=\"blank\"><b>{}</b><i>{}</i></span>", esc(&b.title), esc(&b.by()));
+        return format!("<span class=\"blank\">{}</span>", esc(&b.title));
     }
-    let (id, v) = (b.id, b.changed / 1_000_000);
-    format!(
-        "<img src=\"/cover/{id}/md?v={v}\" srcset=\"/cover/{id}/sm?v={v} 180w, /cover/{id}/md?v={v} 360w, \
-         /cover/{id}/lg?v={v} 720w\" sizes=\"{sizes}\" width=\"360\" height=\"540\" alt=\"\"{more}>"
-    )
+    let v = b.changed / 1_000_000;
+    format!("<img src=\"/cover/{}/{size}?v={v}\" alt=\"\"{more}>", b.id)
 }
 
 /// "★★★½" for 7 of 10.
@@ -85,505 +144,424 @@ pub fn stars(rating: i64) -> String {
     )
 }
 
-/// Covers with title, author and series; `more` adds something to each.
-pub fn grid(me: &Me, books: &[Book], more: &dyn Fn(&Book) -> String) -> String {
-    let mut out = String::with_capacity(books.len() * 700 + 32);
-    out += "<ul class=\"books\">";
-    for (n, b) in books.iter().enumerate() {
-        // What is in sight at once should not wait.
-        let lazy = if n < 8 { "" } else { " loading=\"lazy\"" };
-        let id = b.id;
-        add!(out, "<li><a href=\"/book/{id}\">{}", cover(b, "(max-width: 40rem) 45vw, 11rem", lazy));
-        if b.read == 1 {
-            out += "<span class=\"mark\" title=\"Read\"><span class=\"off\">Read:</span>✓</span>";
-        }
-        add!(out, "<b>{}</b></a><small>", esc(&b.title));
-        let all = b.ordered();
-        let most = if me.set.authors_max == 0 { all.len() } else { me.set.authors_max };
-        for (n, a) in all.iter().take(most).enumerate() {
-            let comma = if n > 0 { ", " } else { "" };
-            add!(out, "{comma}<a href=\"/author/stored/{}\">{}</a>", a.id, esc(&library::shown(&a.name)));
-        }
-        if all.len() > most {
-            add!(out, " and {} more", all.len() - most);
-        }
-        out += "</small>";
-        if let Some(s) = &b.series {
-            let (name, index) = (esc(&s.name), library::float(b.index));
-            add!(out, "<small><a href=\"/series/stored/{}\">{name}</a> {index}</small>", s.id);
-        }
-        if let Some(r) = b.rating.filter(|r| *r > 0) {
-            out += &stars(r);
-        }
-        out += &more(b);
-        out += "</li>";
-    }
-    out += "</ul>";
-    out
+/// The kind of file the browser would show: the best of those there are.
+fn best(me: &Me, b: &Book) -> bool {
+    me.user.may(VIEW) && b.formats.iter().any(|f| readable(&f.kind).is_some())
 }
 
-/// The way to the other pages of a list.
-pub fn pager(page: i64, pages: i64, at: &dyn Fn(i64) -> String) -> String {
-    if pages < 2 {
-        return String::new();
-    }
-    let mut out = String::from("<nav class=\"pages\" aria-label=\"Pages\">");
-    if page > 1 {
-        add!(out, "<a class=\"button plain\" rel=\"prev\" href=\"{}\">Back</a>", at(page - 1));
-    }
-    let mut last = 0;
-    for n in 1..=pages {
-        if n != 1 && n != pages && (n - page).abs() > 2 {
-            continue;
+/// Where addresses of Calibre-Web are now.
+pub fn moved(req: &Req, path: &[&str]) -> Option<String> {
+    let number = |id: &str| id.parse::<i64>().ok();
+    let same = || if req.query.is_empty() { String::new() } else { format!("?{}", req.query) };
+    Some(match path {
+        ["book", id] => format!("/library/book/{}", number(id)?),
+        ["admin", "book", id, ..] => format!("/library/book/{}/edit", number(id)?),
+        ["shelf"] => "/library/shelves".into(),
+        ["shelf" | "simpleshelf", id, ..] => match number(id) {
+            Some(id) => format!("/library?shelf={id}"),
+            None => "/library/shelves".into(),
+        },
+        ["search", ..] => format!("/library?q={}", util::encode(&req.arg("query").unwrap_or_default())),
+        ["advsearch"] => format!("/library/fields{}", same()),
+        ["advsearch", ..] => format!("/library{}", same()),
+        ["me" | "admin" | "stats" | "tasks", ..] => "/settings".into(),
+        ["upload"] => "/library/add".into(),
+        ["page" | "newest" | "table", ..] => "/library".into(),
+        ["hot", ..] => "/library?sort=popular".into(),
+        ["rated", ..] => "/library?sort=rating".into(),
+        ["discover", ..] => "/library?sort=random".into(),
+        ["read"] | ["read", "stored", ..] => "/library?show=finished".into(),
+        ["unread", ..] => "/library?show=unread".into(),
+        ["archived", ..] => "/library?show=archived".into(),
+        ["download", "stored", ..] => "/library?show=downloaded".into(),
+        [kind] => format!("/library/by/{}", Group::of(kind)?.key),
+        [kind, _, id, ..] => {
+            let id = if *id == "none" { "-1" } else { id };
+            format!("/library?by_{}={}", Group::of(kind)?.key, util::encode(id))
         }
-        if n > last + 1 {
-            out += "<span>…</span>";
-        }
-        let now = if n == page { " aria-current=\"page\"" } else { "" };
-        add!(out, "<a class=\"button plain\"{now} href=\"{}\">{n}</a>", at(n));
-        last = n;
-    }
-    if page < pages {
-        add!(out, "<a class=\"button plain\" rel=\"next\" href=\"{}\">Next</a>", at(page + 1));
-    }
-    out + "</nav>"
-}
-
-/// Where a list is.
-struct Place<'a> {
-    kind: &'a str,
-    order: &'a str,
-    id: &'a str,
-    page: i64,
+        _ => return None,
+    })
 }
 
 impl Books {
-    /// A page in the frame of all pages. `here` is the list it belongs to.
-    pub fn page(&self, db: &Db, req: &Req, me: &Me, title: &str, here: &str, body: &str) -> Result<Res> {
-        let u = &me.user;
-        let now = |key: &str| if key == here { " aria-current=\"page\"" } else { "" };
-        let mut lists =
-            format!("<nav class=\"lists\" aria-label=\"Lists\"><a href=\"/\"{}>All</a>", now("newest"));
-        for (bit, key, words) in LISTS {
-            if u.sees(bit) && !(u.guest() && matches!(key, "read" | "unread" | "archived" | "download")) {
-                add!(lists, "<a href=\"/{key}/stored\"{}>{words}</a>", now(key));
-            }
-        }
-        for g in GROUPS.iter().filter(|g| u.sees(g.bit)) {
-            add!(lists, "<a href=\"/{}\"{}>{}</a>", g.key, now(g.key), g.title);
-        }
-        let shelves = shelves::all(db, me)?;
-        if !shelves.is_empty() || !u.guest() {
-            add!(lists, "<a href=\"/shelf\"{}>Shelves</a>", now("shelf"));
-        }
-        if u.sees(TABLE) && !u.guest() {
-            add!(lists, "<a href=\"/table\"{}>Table</a>", now("table"));
-        }
-        lists += "</nav>";
-
-        let term = if here == "search" { req.arg("query").unwrap_or_default() } else { String::new() };
-        let mut bar = format!(
-            "<form action=\"/search\" role=\"search\"><input type=\"search\" name=\"query\" value=\"{}\" \
-             placeholder=\"Search\" aria-label=\"Search books\"></form>",
-            esc(&term)
-        );
-        if u.guest() {
-            bar += "<nav><a class=\"button\" href=\"/login\">Log in</a></nav>";
-        } else {
-            add!(
-                bar,
-                "<details class=\"menu\"><summary class=\"button\"><span class=\"line\">{}</span></summary><div>",
-                esc(&u.name)
-            );
-            if me.set.uploading && u.may(UPLOAD) {
-                bar += "<a class=\"button plain\" href=\"/upload\">Add books</a>";
-            }
-            bar += "<a class=\"button plain\" href=\"/me\">Profile</a>";
-            if u.may(ADMIN) {
-                bar += "<a class=\"button plain\" href=\"/admin\">Administration</a>";
-            }
-            bar += "<form method=\"post\" action=\"/logout\"><button class=\"plain\">Log out</button></form></div></details>";
-        }
-
-        let note = req.cookie("note").map(util::decode).filter(|n| !n.is_empty());
-        let mut all = String::with_capacity(body.len() + 1024);
-        if !here.is_empty() {
-            all += &lists;
-        }
-        if let Some(note) = &note {
-            let (class, words) = note.strip_prefix('!').map_or(("note", note.as_str()), |n| ("note bad", n));
-            add!(all, "<p class=\"{class}\" role=\"status\">{}</p>", esc(words));
-        }
-        all += body;
-        let head = html::links(&FILES) + "<link rel=\"icon\" href=\"/favicon.ico\">";
-        let page = Page {
-            app: me.set.title(),
-            title,
-            theme: me.theme(),
-            head: &head,
-            bar: &bar,
-            body: &all,
-            ..Page::default()
-        };
-        let res = Res::html(page.render());
-        Ok(if note.is_some() { res.cookie("note", "", Some(0)) } else { res })
-    }
-
-    /// Books in a grid: /<list>/<order>/<id>/<page>.
-    pub fn browse(&self, req: &Req, me: &Me, path: &[&str]) -> Result<Res> {
-        let (kind, order, id, page) = match path {
-            [] => ("newest", "stored", "1", 1),
-            ["page", n] => ("newest", "stored", "1", number(n)?),
-            [kind] => (*kind, "stored", "1", 1),
-            [kind, order] => (*kind, *order, "1", 1),
-            [kind, order, id] => (*kind, *order, *id, 1),
-            [kind, order, id, n] => (*kind, *order, *id, number(n)?),
-            _ => bail!(Status(404)),
-        };
-        let mut at = Place { kind, order, id, page };
+    /// The library with whatever its address asks for.
+    pub fn list(&self, req: &Req, me: &Me) -> Result<Res> {
+        let look = Look::of(req);
+        let guest = me.user.guest() || me.account.is_none();
         let db = self.db()?;
-        if matches!(kind, "search" | "advsearch") {
-            if kind == "advsearch" && (path.len() == 1 || req.query.is_empty()) {
-                return self.advanced(&db, req, me, &library::shown_columns(&db, me)?);
+        let shelf = match look.get("shelf") {
+            "" => None,
+            id => {
+                let shelf = shelves::get(&db, super::number(id)?)?.filter(|s| s.visible(me));
+                Some(shelf.ok_or(Status(404))?)
             }
-            let term = req.arg("query").unwrap_or_default();
-            let title = match kind {
-                "search" => format!("“{}”", util::cut(term.trim(), 60)),
-                _ => "Search results".into(),
-            };
-            let asked = Asked::by(&db, req, me, kind)?;
-            let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
-            let what = What { filter: &asked.filter, args: &args, archived: true, ..ALL };
-            return self.list(&db, req, me, &at, &title, &what);
-        }
-        if kind == "newest" {
-            return self.list(&db, req, me, &at, "All books", &ALL);
-        }
-        if let Some(g) = Group::of(kind) {
-            let title = match id {
-                "-1" | "none" => format!("Without {}", g.title.to_lowercase()),
-                id => g.name(&db, me, id)?.ok_or(Status(404))?,
-            };
-            let what = What { filter: &g.books(id), args: &[(":x", &id)], ..ALL };
-            return self.list(&db, req, me, &at, &title, &what);
-        }
-        let (bit, _, title) = LISTS.iter().find(|l| l.1 == kind).ok_or(Status(404))?;
-        let own = matches!(kind, "read" | "unread" | "archived" | "download");
-        if !me.user.sees(*bit) || (own && me.user.guest()) {
-            bail!(Status(404));
-        }
-        let filter = match kind {
-            "rated" => library::BEST.into(),
-            "read" => library::finished(me),
-            "unread" => format!("NOT {}", library::finished(me)),
-            "archived" => {
-                "b.id IN (SELECT book_id FROM archived_book WHERE user_id = :me AND is_archived = 1)".into()
-            }
-            "download" => "b.id IN (SELECT book_id FROM downloads WHERE user_id = :me)".into(),
-            _ => String::new(),
         };
-        if kind == "discover" {
-            at.order = "random";
-        }
-        let join = if kind == "hot" { library::DOWNLOADS } else { "" };
-        let what = What { join, filter: &filter, archived: kind == "archived", ..ALL };
-        self.list(&db, req, me, &at, title, &what)
-    }
+        let columns = library::shown_columns(&db, me)?;
+        let asked = Asked::read(&look, me, &columns)?;
 
-    fn list(&self, db: &Db, req: &Req, me: &Me, at: &Place, title: &str, what: &What) -> Result<Res> {
-        let Place { kind, order, id, page } = *at;
-        // An order in the address is remembered; "stored" means that one.
-        let usual = match kind {
-            "series" => "seriesasc",
-            "hot" => "hotdesc",
-            _ => "new",
+        // The order: from the address, or as chosen the last time.
+        let kept = me.account.as_ref().map(|a| a.look("sort")).unwrap_or_default();
+        let fits = |s: &&(&str, &str, &str)| match s.0 {
+            "recent" => !guest,
+            "shelf" => shelf.is_some(),
+            _ => true,
         };
-        let known = |key: &str| {
-            let fits = match key {
-                "seriesasc" | "seriesdesc" => kind == "series",
-                "hotasc" | "hotdesc" => kind == "hot",
-                _ => true,
-            };
-            ORDERS.iter().find(|o| o.0 == key && fits)
-        };
-        let mut views = None;
-        let chosen = match known(order) {
-            Some(o) => {
-                if me.user.view(kind, "stored") != o.0 {
-                    views = people::remember(db, me, kind, "stored", o.0)?;
-                    db.commit()?;
+        let find = |key: &str| SORTS.iter().filter(fits).find(|s| s.0 == key);
+        let sort = match (find(look.get("sort")), &shelf) {
+            (Some(sort), _) => {
+                if let Some(account) = me.account.as_ref().filter(|_| {
+                    kept != sort.0 && !matches!(sort.0, "random" | "shelf" | "popular" | "rating")
+                }) {
+                    crate::server().accounts.remember(account, "sort", sort.0)?;
                 }
-                o
+                sort
             }
-            None => known(me.user.view(kind, "stored")).or(known(usual)).ok_or(Status(404))?,
+            (None, Some(_)) => find("shelf").unwrap_or(&SORTS[1]),
+            (None, None) => {
+                let usual = if look.get("by_series").is_empty() { "" } else { "series" };
+                find(usual).or(find(kept.as_str().unwrap_or("recent"))).unwrap_or(&SORTS[1])
+            }
         };
-        let total = library::count(db, me, what)?;
+        let mut join = String::new();
+        if shelf.is_some() {
+            join += shelves::BOOKS;
+        }
+        if sort.0 == "popular" {
+            join += " LEFT ";
+            join += library::DOWNLOADS;
+        }
+        if sort.0 == "recent" {
+            join += " ";
+            join += library::OPENED;
+        }
+        let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
+        let archived = asked.archived || shelf.is_some();
+        let what = What { join: &join, filter: &asked.filter, args: &args, archived };
+        let total = library::count(&db, me, &what)?;
         let per = me.set.per_page;
         let pages = ((total + per - 1) / per).max(1);
-        if page < 1 || page > pages {
-            bail!(Status(404));
-        }
-        let sql = if order == "random" { "random()" } else { chosen.2 };
-        let mut books = library::list(db, me, what, sql, per, (page - 1) * per, false)?;
-        library::mark(db, me, &mut books)?;
+        let page = look.get("page").parse().unwrap_or(1).clamp(1, pages);
+        let mut books = library::list(&db, me, &what, sort.2, per, (page - 1) * per, false)?;
+        library::mark(&db, me, &mut books)?;
 
-        let query = if req.query.is_empty() { String::new() } else { format!("?{}", esc(&req.query)) };
-        let at = |order: &str, page: i64| match (kind, order, id, page) {
-            ("newest", "stored", _, 1) => "/".into(),
-            ("newest", "stored", _, n) => format!("/page/{n}"),
-            (_, _, "1", 1) if Group::of(kind).is_none() => format!("/{kind}/{order}{query}"),
-            (_, _, _, 1) => format!("{}{query}", to(&[kind, order, id])),
-            _ => format!("{}/{page}{query}", to(&[kind, order, id])),
-        };
-        let mut body = String::new();
-        // A few to stumble upon.
-        if kind == "newest"
-            && page == 1
-            && me.user.sees(RANDOM_ROW)
-            && me.set.random > 0
-            && total > me.set.random
-        {
-            let mut some = library::list(db, me, &ALL, "random()", me.set.random, 0, false)?;
-            library::mark(db, me, &mut some)?;
-            add!(body, "<h2 class=\"small\">Rediscover</h2>{}", grid(me, &some, &|_| String::new()));
-        }
-        add!(body, "<div class=\"head\"><h1>{} <span class=\"count\">{total}</span></h1>", esc(title));
-        if matches!(kind, "search" | "advsearch") && total > 0 && !me.user.guest() {
-            let shelves: Vec<Shelf> = shelves::all(db, me)?.into_iter().filter(|s| s.editable(me)).collect();
-            if !shelves.is_empty() {
-                body += "<details class=\"menu\"><summary class=\"button plain\">Shelves</summary><div>";
-                for (what, words) in [("massadd", "Add to"), ("massremove", "Remove from")] {
-                    for s in &shelves {
-                        let action = format!("/shelf/{what}/{}?from={kind}&amp;{}", s.id, esc(&req.query));
-                        body += &button(&action, "plain", "", &format!("{words} {}", esc(&s.name)));
-                    }
-                }
-                body += "</div></details>";
-            }
-        }
-        if matches!(kind, "search" | "advsearch") {
-            let old = if kind == "advsearch" { query.as_str() } else { "" };
-            add!(body, "<a class=\"button plain\" href=\"/advsearch{old}\">Search by fields</a>");
-        }
-        match kind {
-            "discover" => body += "<a class=\"button\" href=\"/discover/stored\">Show others</a>",
-            _ if total > 1 => {
-                add!(
-                    body,
-                    "<details class=\"menu\"><summary class=\"button plain\">{}</summary><div>",
-                    chosen.1
-                );
-                for o in ORDERS.iter().filter(|o| known(o.0).is_some()) {
-                    let now = if o.0 == chosen.0 { " aria-current=\"true\"" } else { "" };
-                    add!(body, "<a class=\"button plain\"{now} href=\"{}\">{}</a>", at(o.0, 1), o.1);
-                }
-                body += "</div></details>";
-            }
-            _ => {}
-        }
-        body += "</div>";
+        let select = !look.get("select").is_empty() && !guest;
+        let mut out = bar(me, &look, sort.0, guest);
+        let filters = self.filters(&db, me, &look, shelf.as_ref(), &columns)?;
+        let plain = filters.is_empty() && look.get("show").is_empty();
+        out += &filters;
         if books.is_empty() {
-            body += "<p class=\"empty\">No books here.</p>";
+            let words = if !plain {
+                "No books match."
+            } else if me.user.may(UPLOAD) && me.set.uploading {
+                "No books yet. Add some with the button above."
+            } else {
+                "No books yet."
+            };
+            out += &web::empty("menu-book", words);
+        } else if select {
+            out += &self.choice(&db, me, &look, &books, total)?;
         } else {
-            body += &grid(me, &books, &|_| String::new());
+            out += &grid(me, &books, !look.get("by_series").is_empty());
         }
-        if order != "random" {
-            body += &pager(page, pages, &|n| at(order, n));
-        }
-        let res = self.page(db, req, me, title, kind, &body)?;
-        Ok(match views {
-            Some(v) => res.cookie("views", &v, Some(365)),
-            None => res,
-        })
+        out += &pager(page, pages, &|n| match n {
+            1 => esc(&look.with("page", "")).to_string(),
+            n => esc(&look.with("page", &n.to_string())).to_string(),
+        });
+        out += &web::keys(&KEYS);
+        Ok(self::page(me, shelf.as_ref().map_or("Library", |s| &s.name), &out))
     }
 
-    /// All authors, series, tags …
-    pub fn names(&self, req: &Req, me: &Me, g: &Group) -> Result<Res> {
-        if !me.user.sees(g.bit) {
-            bail!(Status(404));
-        }
+    /// The first books with these words, for the page that searches everything.
+    pub fn found(&self, me: Option<&crate::accounts::Me>, words: &str) -> Result<String> {
+        const MOST: i64 = 12;
+        let Some(me) = &self.who(me)? else { return Ok(String::new()) };
+        let look = Look(vec![("q".into(), words.into())]);
         let db = self.db()?;
-        let all = g.members(&db, me, false)?;
-        let mut body = format!(
-            "<div class=\"head\"><h1>{} <span class=\"count\">{}</span></h1></div>",
-            g.title,
-            all.len()
-        );
-        let without = library::count(&db, me, &What { filter: &g.books("-1"), ..ALL })?;
-        if all.is_empty() && without == 0 {
-            body += "<p class=\"empty\">Nothing here yet.</p>";
+        let asked = Asked::read(&look, me, &library::shown_columns(&db, me)?)?;
+        let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
+        let what = What { filter: &asked.filter, args: &args, archived: true, ..What::default() };
+        let total = library::count(&db, me, &what)?;
+        if total == 0 {
+            return Ok(String::new());
         }
-        let books = |n: i64| format!("{n} {}", if n == 1 { "book" } else { "books" });
-        if g.key == "series" {
-            // A series is known by its first book.
-            let firsts = library::firsts(&db, me)?;
-            body += "<ul class=\"books\">";
-            for (n, m) in all.iter().enumerate() {
-                let none = Book { title: m.name.clone(), ..Book::default() };
-                let first = m.id.parse().ok().and_then(|id: i64| firsts.get(&id)).unwrap_or(&none);
-                let lazy = if n < 8 { "" } else { " loading=\"lazy\"" };
-                add!(
-                    body,
-                    "<li><a href=\"/series/stored/{}\">{}<b>{}</b></a><small>{}</small></li>",
-                    m.id,
-                    cover(first, "(max-width: 40rem) 45vw, 11rem", lazy),
-                    esc(&m.name),
-                    books(m.books)
-                );
+        let mut books = library::list(&db, me, &what, SORTS[1].2, MOST, 0, false)?;
+        library::mark(&db, me, &mut books)?;
+        let all = match total > MOST {
+            true => format!("<a class=\"button\" href=\"{}\">All {total}</a>", esc(&look.with("page", ""))),
+            false => String::new(),
+        };
+        Ok(format!(
+            "<section aria-labelledby=\"books\"><div class=\"bar\"><h2 id=\"books\">Books</h2>{all}</div>{}</section>",
+            grid(me, &books, false)
+        ))
+    }
+
+    /// What narrows the list, each with a way to take it off.
+    fn filters(
+        &self,
+        db: &Db,
+        me: &Me,
+        look: &Look,
+        shelf: Option<&Shelf>,
+        columns: &[Column],
+    ) -> Result<String> {
+        let mut all: Vec<(String, String)> = vec![];
+        for g in &GROUPS {
+            let key = format!("by_{}", g.key);
+            let id = look.get(&key);
+            if id.is_empty() {
+                continue;
             }
-            body += "</ul>";
-        } else {
-            let letter = |sort: &str| match library::plain(sort).chars().next() {
-                Some(c) if c.is_alphabetic() => c.to_uppercase().to_string(),
-                _ => "#".into(),
+            let name = match id {
+                "-1" => format!("Without {}", one(g.key).to_lowercase()),
+                id => format!("{}: {}", one(g.key), g.name(db, me, id)?.ok_or(Status(404))?),
             };
-            // Letters only help with long lists.
-            let parts = all.len() > 30 && !matches!(g.key, "ratings" | "formats");
-            let mut letters: Vec<String> = vec![];
-            let mut list = String::from("<ul class=\"names\">");
-            let mut all = all;
-            if parts {
-                all.sort_by_cached_key(|m| (letter(&m.sort) == "#", library::plain(&m.sort)));
-            }
-            for m in &all {
-                let l = letter(&m.sort);
-                if parts && letters.last() != Some(&l) {
-                    let id = if l == "#" { "other" } else { &l };
-                    add!(list, "</ul><h2 id=\"{0}\">{1}</h2><ul class=\"names\">", esc(id), esc(&l));
-                    letters.push(l);
-                }
-                let (to, name) = (to(&[g.key, "stored", &m.id]), esc(&m.name));
-                add!(list, "<li><a href=\"{to}\">{name}</a> <span class=\"count\">{}</span></li>", m.books);
-            }
-            list += "</ul>";
-            if parts {
-                body += "<nav class=\"letters\" aria-label=\"Letters\">";
-                for l in &letters {
-                    let id = if l == "#" { "other" } else { l };
-                    add!(body, "<a href=\"#{}\">{}</a>", esc(id), esc(l));
-                }
-                body += "</nav>";
-            }
-            body += &list.replace("<ul class=\"names\"></ul>", "");
+            all.push((key, name));
         }
-        if without > 0 && g.key != "formats" {
-            let what = g.title.to_lowercase();
+        for (name, words) in super::search::words(me, columns) {
+            let value = look.get(&name);
+            if !value.is_empty() {
+                let value = match value {
+                    "True" => "yes",
+                    "False" => "no",
+                    v => v,
+                };
+                all.push((name, format!("{words}: {}", util::cut(value, 40))));
+            }
+        }
+        if let Some((_, words, _)) = SHOWS[4..].iter().find(|s| s.0 == look.get("show")) {
+            all.push(("show".into(), words.to_string()));
+        }
+        let mut out = String::new();
+        if all.is_empty() && shelf.is_none() {
+            return Ok(out);
+        }
+        out += "<div class=\"bar chips\">";
+        if let Some(s) = shelf {
+            add!(out, "<h1>{}</h1>", esc(&s.name));
+            if s.public {
+                out += "<small>Public</small>";
+            }
+            if s.editable(me) {
+                out += &icon_link(&format!("/library/shelf/{}", s.id), "edit", "Edit this shelf");
+            }
+            all.insert(0, ("shelf".into(), "Shelf".into()));
+        }
+        for (name, words) in &all {
             add!(
-                body,
-                "<p><a href=\"/{}/stored/-1\">Without {what}</a> <span class=\"count\">{without}</span></p>",
-                g.key
+                out,
+                "<a class=\"chip\" href=\"{}\" title=\"Take this filter off\">{}{}</a>",
+                esc(&look.with(name, "")),
+                esc(words),
+                icon("close")
             );
         }
-        self.page(&db, req, me, g.title, g.key, &body)
+        out += "</div>";
+        Ok(out)
+    }
+
+    /// The same books as a list to pick from, with what can be done to them.
+    fn choice(&self, db: &Db, me: &Me, look: &Look, books: &[Book], total: i64) -> Result<String> {
+        let mut out = format!(
+            "<form method=\"post\" action=\"/library/many\" class=\"many\">{}<div class=\"bar\">\
+             <label class=\"check\"><input type=\"checkbox\" data-all><span>All on this page</span></label>",
+            look.hidden(&["select"])
+        );
+        if total > books.len() as i64 {
+            add!(
+                out,
+                "<label class=\"check\"><input type=\"checkbox\" name=\"all\"><span>All {} of this list</span></label>",
+                count(total)
+            );
+        }
+        out +=
+            "<select name=\"do\" aria-label=\"What to do\" required><option value=\"\">What to do…</option>";
+        let mut option = |value: &str, words: &str| {
+            add!(out, "<option value=\"{}\">{}</option>", esc(value), esc(words));
+        };
+        for (value, words) in [
+            ("finished", "Mark as finished"),
+            ("unfinished", "Mark as not finished"),
+            ("favorite", "Add to favorites"),
+            ("unfavorite", "Take from favorites"),
+            ("archived", "Archive"),
+            ("unarchived", "Take from the archive"),
+        ] {
+            option(value, words);
+        }
+        for s in shelves::all(db, me)?.iter().filter(|s| s.editable(me)) {
+            option(&format!("on {}", s.id), &format!("Put on “{}”", s.name));
+            option(&format!("off {}", s.id), &format!("Take off “{}”", s.name));
+        }
+        if me.user.may(EDIT) {
+            option("tag", "Add the tags …");
+            option("untag", "Take away the tags …");
+        }
+        if me.user.may(EDIT | super::people::DELETE) {
+            option("merge", "Merge into the first one");
+        }
+        if me.user.may(super::people::DELETE) {
+            option("delete", "Delete with all files");
+        }
+        out += "</select>";
+        if me.user.may(EDIT) {
+            out += "<input class=\"tags\" name=\"tags\" data-names=\"tags\" data-many aria-label=\"Tags\" placeholder=\"Tags\">";
+        }
+        out += "<button class=\"main\">Do it</button></div><ul class=\"rows\">";
+        for b in books {
+            add!(
+                out,
+                "<li><label class=\"check\"><input type=\"checkbox\" name=\"book\" value=\"{}\"><span><b>{}</b> <small>{}</small></span></label></li>",
+                b.id,
+                esc(&b.title),
+                esc(&b.by())
+            );
+        }
+        Ok(out + "</ul></form>")
+    }
+
+    /// All authors, series, tags … to filter by.
+    pub fn names(&self, me: &Me, kind: &str) -> Result<Res> {
+        let g = Group::of(kind).ok_or(Status(404))?;
+        let db = self.db()?;
+        let mut all = g.members(&db, me, false)?;
+        let without = library::count(&db, me, &What { filter: &g.books("-1"), ..library::ALL })?;
+        let mut out = title(g.title, &format!("<span class=\"count\">{}</span>", all.len()));
+        out += "<nav class=\"row chips\" aria-label=\"Filters\">";
+        for other in &GROUPS {
+            let on = if other.key == g.key { " on\" aria-current=\"page" } else { "" };
+            add!(out, "<a class=\"chip{on}\" href=\"/library/by/{}\">{}</a>", other.key, other.title);
+        }
+        out += "</nav>";
+        if all.is_empty() && without == 0 {
+            out += &web::empty("filter", "Nothing here yet.");
+        }
+        if all.len() > 20 {
+            out += "<label class=\"search\"><span class=\"off\">Find a name</span>";
+            add!(
+                out,
+                "{}<input type=\"search\" placeholder=\"Find a name\" data-find></label>",
+                icon("search")
+            );
+        }
+        if !matches!(g.key, "ratings" | "formats") {
+            all.sort_by_cached_key(|m| library::plain(if m.sort.is_empty() { &m.name } else { &m.sort }));
+        }
+        out += "<ul class=\"rows names\">";
+        for m in &all {
+            let (key, id) = (g.key, util::encode(&m.id));
+            add!(
+                out,
+                "<li><a class=\"line\" href=\"/library?by_{key}={id}\">{}</a><span class=\"count\">{}</span></li>",
+                esc(&m.name),
+                m.books
+            );
+        }
+        if without > 0 && g.key != "formats" {
+            add!(
+                out,
+                "<li><a class=\"dim\" href=\"/library?by_{}=-1\">Without {}</a><span class=\"count\">{without}</span></li>",
+                g.key,
+                one(g.key).to_lowercase()
+            );
+        }
+        out += "</ul>";
+        Ok(page(me, g.title, &format!("<div class=\"page wide\">{out}</div>")))
     }
 
     // ---------------------------------------------------------- one book
 
-    pub fn book(&self, req: &Req, me: &Me, id: i64) -> Result<Res> {
+    pub fn book(&self, me: &Me, id: i64) -> Result<Res> {
         let db = self.db()?;
         let mut b = library::by_id(&db, me, id)?.ok_or(Status(404))?;
         library::mark(&db, me, std::slice::from_mut(&mut b))?;
         let u = &me.user;
+        let reads = best(me, &b);
+        let front = cover(&b, "lg", "");
+        let front = match reads {
+            true => format!("<a href=\"/read/{id}\" tabindex=\"-1\" aria-hidden=\"true\">{front}</a>"),
+            false => front,
+        };
         let mut out = format!(
-            "<article class=\"book\"><div class=\"front\">{}</div><div>",
-            cover(&b, "(max-width: 40rem) 60vw, 18rem", "")
+            "<article class=\"page wide book\"><div class=\"front\">{front}</div><div><h1>{}</h1><p class=\"dim\">",
+            esc(&b.title)
         );
+        let mut about: Vec<String> = b
+            .ordered()
+            .iter()
+            .map(|a| format!("<a href=\"/library?by_author={}\">{}</a>", a.id, esc(&library::shown(&a.name))))
+            .collect();
         if let Some(s) = &b.series {
-            let (name, index) = (esc(&s.name), library::float(b.index));
-            add!(out, "<p class=\"over\"><a href=\"/series/stored/{}\">{name}</a> · Book {index}</p>", s.id);
+            let (name, n) = (esc(&s.name), library::float(b.index));
+            about.push(format!("<a href=\"/library?by_series={}\">{name}</a> {n}", s.id));
         }
-        add!(out, "<h1>{}</h1><p class=\"by\">", esc(&b.title));
-        for (n, a) in b.ordered().iter().enumerate() {
-            let and = if n > 0 { ", " } else { "" };
-            add!(out, "{and}<a href=\"/author/stored/{}\">{}</a>", a.id, esc(&library::shown(&a.name)));
-        }
-        out += "</p>";
-        if let Some(r) = b.rating.filter(|r| *r > 0) {
-            add!(out, "<p>{}</p>", stars(r));
+        about.extend(b.rating.filter(|r| *r > 0).map(stars));
+        add!(out, "{}</p>", about.join(" · "));
+        if let Some(state) = state(&b) {
+            add!(out, "<p class=\"dim\">{state}</p>");
         }
 
         // What one can do with it.
         out += "<div class=\"row acts\">";
-        let mut can: Vec<&str> = vec![];
-        if u.may(VIEW) {
-            can = b.formats.iter().map(|f| f.kind.as_str()).filter(|k| readable(k).is_some()).collect();
-            // Two ways to the same text are one too many.
-            if can.contains(&"EPUB") {
-                can.retain(|k| *k != "KEPUB");
-            }
-        }
-        let verb = |kind: &str| if readable(kind) == Some("audio") { "Listen" } else { "Read now" };
-        let read = |kind: &str| format!("/read/{id}/{}", kind.to_lowercase());
-        match can.as_slice() {
-            [] => {}
-            [one] => add!(out, "<a class=\"button main\" href=\"{}\">{}</a>", read(one), verb(one)),
-            all => {
-                out += "<details class=\"menu\"><summary class=\"button main\">Read now</summary><div>";
-                for k in all {
-                    add!(out, "<a class=\"button plain\" href=\"{}\">{k}</a>", read(k));
-                }
-                out += "</div></details>";
-            }
+        if reads {
+            let kinds: Vec<&str> = b.formats.iter().map(|f| f.kind.as_str()).collect();
+            let audio = kinds.iter().all(|k| matches!(readable(k), None | Some("audio")));
+            let words = if audio { "Listen" } else { "Read" };
+            add!(out, "<a class=\"button main\" href=\"/read/{id}\">{words}</a>");
         }
         if u.may(DOWNLOAD) {
-            let file =
-                |f: &library::Format| format!("/download/{id}/{}", util::encode(&f.kind.to_lowercase()));
+            let link = |f: &library::Format, class: &str, words: &str| {
+                format!(
+                    "<a{class} href=\"/download/{id}/{}\" download>{words}<small>{}</small></a>",
+                    util::encode(&f.kind.to_lowercase()),
+                    size(f.size)
+                )
+            };
             match b.formats.as_slice() {
                 [] => {}
-                [f] => add!(
-                    out,
-                    "<a class=\"button\" href=\"{}\" download>Download <small>{} {}</small></a>",
-                    file(f),
-                    esc(&f.kind),
-                    size(f.size)
-                ),
+                [f] => out += &link(f, " class=\"button\"", &format!("Download {} ", esc(&f.kind))),
                 all => {
                     out += "<details class=\"menu\"><summary class=\"button\">Download</summary><div>";
-                    for f in all {
-                        let (to, kind) = (file(f), esc(&f.kind));
-                        add!(
-                            out,
-                            "<a class=\"button plain\" href=\"{to}\" download>{kind} <small>{}</small></a>",
-                            size(f.size)
-                        );
-                    }
+                    all.iter().for_each(|f| out += &link(f, "", &format!("{} ", esc(&f.kind))));
                     out += "</div></details>";
                 }
             }
         }
         if !u.guest() {
-            let (press, words) = if b.read == 1 { ("true", "✓ Read") } else { ("false", "Mark as read") };
-            let more = format!(" aria-pressed=\"{press}\"");
-            out += &button(&format!("/ajax/toggleread/{id}"), "", &more, words);
-            let all: Vec<Shelf> = shelves::all(&db, me)?.into_iter().filter(|s| s.editable(me)).collect();
+            let words = if b.read == 1 { "Mark as not finished" } else { "Mark as finished" };
+            out += &act(&format!("/library/book/{id}/finished"), "", "", words, "");
+            let (name, words) = if b.favorite {
+                ("star", "Take from favorites")
+            } else {
+                ("star-border", "Add to favorites")
+            };
+            out += &act(&format!("/library/book/{id}/favorite"), "icon", name, words, "");
             let on = shelves::with(&db, id)?;
-            out += "<details class=\"menu\"><summary class=\"button\">Shelves</summary><div>";
-            for s in &all {
-                let there = on.contains(&s.id);
-                let (what, press) = if there { ("remove", "true") } else { ("add", "false") };
-                let action = format!("/shelf/{what}/{}/{id}", s.id);
-                let more = format!(" aria-pressed=\"{press}\"");
-                out += &button(
-                    &action,
-                    "plain",
-                    &more,
-                    &format!("{}{}", if there { "✓ " } else { "" }, esc(&s.name)),
-                );
+            let mut list = String::new();
+            for s in shelves::all(&db, me)?.iter().filter(|s| s.editable(me)) {
+                let (what, name) = if on.contains(&s.id) { ("remove", "check") } else { ("add", "add") };
+                list += &act(&format!("/library/shelf/{}/{what}/{id}", s.id), "", name, &s.name, "");
             }
-            add!(
-                out,
-                "<a class=\"button plain\" href=\"/shelf/create?book={id}\">New shelf…</a></div></details>"
-            );
-            if u.sees(ARCHIVED) {
-                let (press, words) = if b.archived { ("true", "Archived") } else { ("false", "Archive") };
-                let more = format!(
-                    " aria-pressed=\"{press}\" title=\"Archived books are hidden and leave the Kobo\""
-                );
-                out += &button(&format!("/ajax/togglearchived/{id}"), "", &more, words);
+            add!(list, "<a href=\"/library/shelf/new?book={id}\">New shelf…</a>");
+            out += &menu("bookmarks", "Shelves", &list);
+            let mut more = String::new();
+            if u.may(EDIT) {
+                add!(more, "<a href=\"/library/book/{id}/edit\">{}Edit</a>", icon("edit"));
+                add!(more, "<a href=\"/library/book/{id}/find\">{}Find details</a>", icon("travel-explore"));
             }
-        }
-        if u.may(EDIT) {
-            add!(out, "<a class=\"button\" href=\"/admin/book/{id}\">Edit</a>");
+            let (words, ask) = match b.archived {
+                true => ("Take from the archive", ""),
+                false => (
+                    "Archive",
+                    "Archive this book? It leaves your library and your Kobo until you take it back.",
+                ),
+            };
+            more += &act(&format!("/library/book/{id}/archived"), "", "inbox", words, ask);
+            if u.may(super::people::DELETE) {
+                let ask = format!("Delete “{}” with all its files?", b.title);
+                more += &act(&format!("/library/book/{id}/delete"), "danger", "delete", "Delete", &ask);
+            }
+            out += &menu("more-vert", "More", &more);
         }
         out += "</div>";
 
@@ -593,7 +571,7 @@ impl Books {
         }
         out += &self.facts(&db, me, &b)?;
         out += "</div></article>";
-        self.page(&db, req, me, &b.title, "book", &out)
+        Ok(page(me, &b.title, &out))
     }
 
     fn facts(&self, db: &Db, me: &Me, b: &Book) -> Result<String> {
@@ -603,20 +581,19 @@ impl Books {
                 add!(out, "<dt>{}</dt><dd>{html}</dd>", esc(name));
             }
         };
-        let link = |kind: &str, id: &str, name: &str, class: &str| {
-            format!("<a{class} href=\"{}\">{}</a>", to(&[kind, "stored", id]), esc(name))
+        let link = |kind: &str, id: &str, name: &str| {
+            format!("<a href=\"/library?by_{kind}={}\">{}</a>", util::encode(id), esc(name))
         };
-        let tags: Vec<String> =
-            b.tags.iter().map(|t| link("category", &t.id.to_string(), &t.name, " class=\"tag\"")).collect();
-        fact("Tags", tags.join(" "));
+        let tags: Vec<String> = b.tags.iter().map(|t| link("category", &t.id.to_string(), &t.name)).collect();
+        fact("Tags", tags.join(", "));
         let from: Vec<String> =
-            b.publishers.iter().map(|p| link("publisher", &p.id.to_string(), &p.name, "")).collect();
+            b.publishers.iter().map(|p| link("publisher", &p.id.to_string(), &p.name)).collect();
         fact("Publisher", from.join(", "));
         if b.dated() {
             fact("Published", library::date(b.published));
         }
         let spoken: Vec<String> =
-            b.languages.iter().map(|l| link("language", l, super::languages::name(l), "")).collect();
+            b.languages.iter().map(|l| link("language", l, languages::name(l))).collect();
         fact("Language", spoken.join(", "));
         for (c, all) in library::filled(db, me, library::shown_columns(db, me)?, b)? {
             fact(&c.name, column(&c, &all));
@@ -629,19 +606,156 @@ impl Books {
         fact("Added", library::date(b.added));
         Ok(out + "</dl>")
     }
+}
 
-    /// A page that does not exist or must not be seen, in the usual frame.
-    pub fn wrong(&self, req: &Req, me: &Me, status: u16) -> Result<Res> {
-        let words = match status {
-            400 => "That request makes no sense here.",
-            403 => "You may not do this.",
-            _ => "There is nothing here.",
+/// "42% read · last opened yesterday"
+fn state(b: &Book) -> Option<String> {
+    let mut state = match (b.read, b.place) {
+        (1, _) => "Finished".to_string(),
+        (_, Some(all)) => format!("{}% read", (all * 100.0).floor()),
+        _ => return None,
+    };
+    if b.opened > 0 {
+        let at = b.opened / 1000;
+        let ago = match (time::now() - at) / 86_400 {
+            i64::MIN..=0 => "today".into(),
+            1 => "yesterday".into(),
+            days @ 2..30 => format!("{days} days ago"),
+            _ => library::day(b.opened * 1000),
         };
-        let body = format!(
-            "<div class=\"empty\"><h1>{words}</h1><p><a class=\"button\" href=\"/\">All books</a></p></div>"
-        );
-        Ok(self.page(&self.db()?, req, me, words, "none", &body)?.code(status))
+        add!(state, " · last opened {ago}");
     }
+    Some(state)
+}
+
+/// Search, what to show, order, filters, shelves and new books.
+fn bar(me: &Me, look: &Look, sort: &str, guest: bool) -> String {
+    let mut out = format!(
+        "<div class=\"bar\"><form role=\"search\">{}<label class=\"search\"><span class=\"off\">Search books</span>{}\
+         <input type=\"search\" name=\"q\" value=\"{}\" placeholder=\"Search books\"></label></form>",
+        look.hidden(&["q", "select"]),
+        icon("search"),
+        esc(look.get("q"))
+    );
+    let show = look.get("show");
+    if !guest {
+        let all: Vec<_> = SHOWS[..4].iter().map(|s| (s.1, look.with("show", s.0), s.0 == show)).collect();
+        out += &segments("Which books", &all);
+    }
+    let item = |to: &str, name: &str, words: &str, on: bool| {
+        let on = if on { " aria-current=\"true\"" } else { "" };
+        let drawing = if name.is_empty() { String::new() } else { icon(name) };
+        format!("<a href=\"{}\"{on}>{drawing}{words}</a>", esc(to))
+    };
+    let mut list = String::new();
+    for (key, words, _) in SORTS {
+        if (key == "recent" && guest) || (key == "shelf" && look.get("shelf").is_empty()) {
+            continue;
+        }
+        list += &item(&look.with("sort", key), "", words, key == sort);
+    }
+    out += &menu("sort", "Sort", &list);
+    let mut list = String::new();
+    for g in &GROUPS {
+        list += &item(&format!("/library/by/{}", g.key), "", g.title, false);
+    }
+    for (key, words, _) in SHOWS[4..].iter().filter(|_| !guest) {
+        list += &item(&look.with("show", key), "", words, *key == show);
+    }
+    let fields = look.with("select", "").replacen("/library", "/library/fields", 1);
+    list += &item(&fields, "", "Search by fields…", false);
+    out += &menu("filter", "Filter", &list);
+    out += &icon_link("/library/shelves", "bookmarks", "Shelves");
+    if !guest {
+        let on = !look.get("select").is_empty();
+        let link = icon_link(
+            &look.with("select", if on { "" } else { "1" }),
+            "done-all",
+            "Select several books (s)",
+        );
+        out += &if on { link.replacen("\"icon\"", "\"icon on\"", 1) } else { link };
+    }
+    if me.set.uploading && me.user.may(UPLOAD) {
+        out += &icon_link("/library/add", "note-add", "Add files");
+    }
+    out + "</div>"
+}
+
+/// Covers with title and author; `series`: with the number in the series.
+fn grid(me: &Me, books: &[Book], series: bool) -> String {
+    let mut out = String::with_capacity(books.len() * 420 + 64);
+    out += "<ul class=\"books\">";
+    let reads = me.user.may(VIEW);
+    for (n, b) in books.iter().enumerate() {
+        // What is in sight at once should not wait.
+        let lazy = if n < 12 { "" } else { " loading=\"lazy\"" };
+        let id = b.id;
+        // The reader knows what to do when there is nothing to show.
+        let to = if reads { "/read" } else { "/library/book" };
+        add!(out, "<li><a href=\"{to}/{id}\"><span class=\"cover\">{}", cover(b, "md", lazy));
+        if b.read == 1 {
+            add!(out, "<span class=\"mark\">{}<span class=\"off\">Finished</span></span>", icon("done"));
+        } else if let Some(all) = b.place.filter(|p| *p > 0.0) {
+            add!(out, "<progress value=\"{all:.3}\" aria-label=\"Read\"></progress>");
+        }
+        add!(out, "</span><b>{}</b><i>", esc(&b.title));
+        if series {
+            add!(out, "{} · ", library::float(b.index));
+        }
+        let all = b.ordered();
+        let most = if me.set.authors_max == 0 { all.len() } else { me.set.authors_max };
+        for (n, a) in all.iter().take(most).enumerate() {
+            add!(out, "{}{}", if n > 0 { ", " } else { "" }, esc(&library::shown(&a.name)));
+        }
+        out += "</i></a>";
+        if reads {
+            let title = esc(&b.title);
+            add!(
+                out,
+                "<a class=\"icon\" href=\"/library/book/{id}\" aria-label=\"Details of {title}\">{}</a>",
+                icon("more-vert")
+            );
+        }
+        out += "</li>";
+    }
+    out + "</ul>"
+}
+
+/// The way to the other pages of a list.
+fn pager(page: i64, pages: i64, at: &dyn Fn(i64) -> String) -> String {
+    if pages < 2 {
+        return String::new();
+    }
+    let mut out = String::from("<nav class=\"row pages\" aria-label=\"Pages\">");
+    if page > 1 {
+        add!(
+            out,
+            "<a class=\"icon\" rel=\"prev\" aria-label=\"Back\" href=\"{}\">{}</a>",
+            at(page - 1),
+            icon("chevron-left")
+        );
+    }
+    let mut last = 0;
+    for n in 1..=pages {
+        if n != 1 && n != pages && (n - page).abs() > 1 {
+            continue;
+        }
+        if n > last + 1 {
+            out += "<span>…</span>";
+        }
+        let now = if n == page { " on\" aria-current=\"page" } else { "" };
+        add!(out, "<a class=\"chip{now}\" href=\"{}\">{n}</a>", at(n));
+        last = n;
+    }
+    if page < pages {
+        add!(
+            out,
+            "<a class=\"icon\" rel=\"next\" aria-label=\"Next\" href=\"{}\">{}</a>",
+            at(page + 1),
+            icon("chevron-right")
+        );
+    }
+    out + "</nav>"
 }
 
 /// A custom column's values as HTML.
@@ -733,14 +847,6 @@ fn identifier(kind: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ways_back() {
-        assert_eq!(local("/book/1?x=//y"), "/book/1?x=//y");
-        for bad in ["//evil.example", "https://evil.example", "/\\evil.example", "", "book", "/a\r\nb"] {
-            assert_eq!(local(bad), "/", "{bad}");
-        }
-    }
 
     #[test]
     fn numbers_of_other_people() {

@@ -495,6 +495,14 @@ impl Res {
         }
     }
 
+    /// The same for a script that goes on by itself: the answer is `value`.
+    pub fn go(mut self, value: &Value) -> Res {
+        self.head.retain(|h| h.0 != "Location");
+        self.status = 200;
+        self.body = Out::Bytes(serde_json::to_vec(value).unwrap_or_default().into());
+        self.with("Content-Type", "application/json")
+    }
+
     pub fn code(mut self, status: u16) -> Res {
         self.status = status;
         self
@@ -679,7 +687,7 @@ pub trait App: Send + Sync + 'static {
 
     /// What a visitor sees instead of a page.
     fn failed(&self, status: u16) -> Res {
-        Res::html(html::failure(status)).code(status)
+        Res::text(reason(status)).code(status)
     }
 
     /// Whether the program may end when nobody is connected; systemd starts it

@@ -1,6 +1,35 @@
 // Books. Everything works without this, a little less comfortably.
 "use strict";
 
+// Arrows go from cover to cover, x shows one's details.
+{
+	const tiles = [...document.querySelectorAll(".books a:first-child")];
+	const go = by => () => {
+		const at = tiles.indexOf(document.activeElement);
+		const across = tiles.filter(t => t.offsetTop === tiles[0].offsetTop && t.parentNode.offsetTop === tiles[0].parentNode.offsetTop).length;
+		const to = at < 0 ? 0 : at + (Math.abs(by) === 2 ? Math.sign(by) * across : by);
+		tiles[Math.max(0, Math.min(to, tiles.length - 1))]?.focus();
+	};
+	if (tiles.length) Object.assign(keys, { ArrowRight: go(1), ArrowLeft: go(-1), ArrowDown: go(2), ArrowUp: go(-2) });
+	const details = tile => tile?.parentNode.querySelector(".icon");
+	keys.x = () => details(document.activeElement)?.click();
+	keys.s = () => $(".bar a[href*='select=']")?.click();
+	document.addEventListener("contextmenu", e => {
+		const more = details(e.target.closest(".books a:first-child"));
+		if (more && !e.shiftKey) e.preventDefault(), more.click();
+	});
+}
+
+// Everything on the page at once, and names that contain what is typed.
+document.addEventListener("input", e => {
+	const { all, find } = e.target.dataset;
+	if (all !== undefined) document.querySelectorAll("input[name=book]").forEach(b => (b.checked = e.target.checked));
+	if (find !== undefined) {
+		const term = e.target.value.trim().toLowerCase();
+		for (const li of document.querySelectorAll(".names li")) li.hidden = !li.textContent.toLowerCase().includes(term);
+	}
+});
+
 // Names to choose from while typing: <input data-names="tags" data-many>.
 document.addEventListener("input", async e => {
 	const field = e.target, kind = field.dataset && field.dataset.names;
@@ -18,7 +47,7 @@ document.addEventListener("input", async e => {
 	}
 	if (!term || field.asked === term) return;
 	field.asked = term;
-	const answer = await fetch(`/get_${kind}_json?q=${encodeURIComponent(term)}`);
+	const answer = await fetch(`/library/names/${kind}?q=${encodeURIComponent(term)}`);
 	if (!answer.ok || field.asked !== term) return;
 	list.replaceChildren(...(await answer.json()).map(n => new Option("", before + (before && " ") + n.name)));
 });
@@ -76,10 +105,7 @@ for (const form of document.querySelectorAll("form[data-upload]")) {
 		const failed = () => {
 			button.disabled = false;
 			bar.hidden = true;
-			const note = form.querySelector(".note") || document.createElement("p");
-			note.className = "note bad";
-			note.textContent = call.status === 413 ? "That is too large." : "The upload did not work. Try again.";
-			form.prepend(note);
+			say(call.status === 413 ? "That is too large." : "The upload did not work. Try again.");
 		};
 		call.open("POST", form.getAttribute("action") || location.pathname);
 		call.setRequestHeader("X-Requested-With", "XMLHttpRequest");

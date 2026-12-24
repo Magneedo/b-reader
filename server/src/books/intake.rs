@@ -9,10 +9,10 @@ use rusqlite::types::Value;
 
 use super::edit::{self, Change, Staged};
 use super::library::{self, Book, Column, plain};
-use super::people::{DELETE, EDIT, UPLOAD};
+use super::people::UPLOAD;
 use super::{Books, Me, extract, pictures};
 use crate::client::Call;
-use crate::http::{Form, Req, Res, Status, Upload};
+use crate::http::{Form, Status, Upload};
 use crate::util::{self, Url};
 
 /// The most a picture for a cover may have.
@@ -73,26 +73,6 @@ impl Books {
         }
         let jpeg = pictures::as_jpeg(data).context("the cover cannot be used")?;
         Ok(Some(self.stage(&jpeg[..])?))
-    }
-
-    /// {"Merge_books": [1, 2, 3]}: the first gets what only the others have.
-    pub fn merge(&self, req: &mut Req, me: &Me) -> Result<Res> {
-        me.need(EDIT | DELETE)?;
-        let body = req.json()?;
-        let ids: Vec<i64> = body["Merge_books"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
-            .collect();
-        let [first, others @ ..] = ids.as_slice() else { bail!(Status(400)) };
-        let mut edit = self.edit()?;
-        for id in &ids {
-            library::by_id(&edit.db, me, *id)?.ok_or(Status(404))?;
-        }
-        edit.merge(*first, others)?;
-        edit.finish()?;
-        Ok(Res::json(&serde_json::json!({"success": true})))
     }
 
     /// Makes a book of a file. Gives its number and what to say.

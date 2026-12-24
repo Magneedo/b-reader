@@ -134,7 +134,7 @@ impl Rss {
     fn load(data: &Path) -> Result<Rss> {
         let app = Rss {
             data: data.to_path_buf(),
-            keeper: Keeper::load(data)?,
+            keeper: Keeper::default(),
             system: Mutex::default(),
             users: Mutex::default(),
             hurry: Default::default(),

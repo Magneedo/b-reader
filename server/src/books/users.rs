@@ -6,12 +6,11 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::pages::{button, say};
 use super::people::{self, ADMIN, GUEST, PASSWORD, PUBLIC_SHELVES, ROLES, SWITCHES, User};
-use super::{Books, Me, Settings, kobo, languages, library, number};
+use super::{Books, Me, Settings, kobo, languages, library};
 use crate::html::esc;
-use crate::http::{Form, Req, Res, Status};
-use crate::web::{check, field, select};
+use crate::http::{Form, Req, Status};
+use crate::web::{act, check, field, select};
 use crate::{add, util};
 
 impl Books {
@@ -54,78 +53,23 @@ impl Books {
         Ok(None)
     }
 
-    /// The own account.
-    pub fn profile(&self, req: &mut Req, me: &Me) -> Result<Res> {
-        if me.user.guest() {
-            bail!(Status(403));
-        }
-        let mut user = me.user.clone();
-        let mut wrong = None;
-        if req.is_post() {
-            let form = req.form(256 << 10, &self.cache)?;
-            if wrong.is_none() {
-                wrong = self.take(&mut user, &form, me, true)?;
-            }
-            if wrong.is_none() {
-                return Ok(say("/me", "Saved."));
-            }
-        }
-        let db = self.db()?;
-        let mut out = format!("<h1>{}</h1>", esc(&me.user.name));
-        if let Some(wrong) = wrong {
-            add!(out, "<p class=\"note bad\" role=\"alert\">{}</p>", esc(&wrong));
-        }
-        out += &self.form(&db, me, &user, true)?;
-        out += &kobo_card(&db, req, me, &user)?;
-        self.page(&db, req, me, "Profile", "me", &out)
+    /// Sets a password if it is a good one, or says why it is not.
+    pub fn good(&self, word: &str) -> Result<(), String> {
+        people::acceptable(&self.settings(), word)
     }
 
-    /// Somebody else's account, for administrators. 0 is a new one.
-    pub fn account(&self, req: &mut Req, me: &Me, id: i64) -> Result<Res> {
-        me.need(ADMIN)?;
-        let mut user = match id {
-            0 => fresh(&me.set),
-            id => people::user(&*self.db()?, id)?.ok_or(Status(404))?,
-        };
-        let title = if id == 0 { "New account".to_string() } else { user.name.clone() };
-        let mut wrong = None;
-        if req.is_post() {
-            let form = req.form(256 << 10, &self.cache)?;
-            let new = form.get("password");
-            if !user.guest() && (id == 0 || !new.is_empty()) {
-                wrong = self.password(&mut user, new)?;
-            }
-            if wrong.is_none() {
-                wrong = self.take(&mut user, &form, me, false)?;
-            }
-            if wrong.is_none() {
-                let to = if id == 0 { "/admin".into() } else { format!("/admin/user/{id}") };
-                return Ok(say(to, "Saved."));
-            }
-        }
-        let db = self.db()?;
-        let mut out = format!("<h1>{}</h1>", esc(&title));
-        if let Some(wrong) = wrong {
-            add!(out, "<p class=\"note bad\" role=\"alert\">{}</p>", esc(&wrong));
-        }
-        out += &self.form(&db, me, &user, false)?;
-        if id != 0 && !user.guest() {
-            out += &kobo_card(&db, req, me, &user)?;
-            if id != me.user.id {
-                let ask = " data-ask=\"Delete this account with its shelves and reading positions?\"";
-                out += &button(&format!("/admin/user/{id}/delete"), "danger", ask, "Delete account");
-            }
-        }
-        self.page(&db, req, me, &title, "admin", &out)
+    /// The user behind an account, or a new one as the settings want it.
+    pub fn user(&self, id: Option<i64>) -> Result<Option<User>> {
+        id.map_or(Ok(Some(fresh(&self.settings()))), |id| people::user(&*self.db()?, id))
     }
 
-    pub fn delete_account(&self, me: &Me, id: i64) -> Result<Res> {
-        me.need(ADMIN)?;
+    /// The guest, whether visitors are let in or not.
+    pub fn guest(&self) -> Result<Option<User>> {
+        Ok(people::users(&*self.db()?)?.into_iter().find(User::guest))
+    }
+
+    pub fn delete_user(&self, id: i64) -> Result<()> {
         let db = self.db()?;
-        let user = people::user(&db, id)?.ok_or(Status(404))?;
-        if user.guest() || id == me.user.id {
-            bail!(Status(403));
-        }
         for sql in [
             "DELETE FROM book_shelf_link WHERE shelf IN (SELECT id FROM shelf WHERE user_id = ?)",
             "DELETE FROM kobo_bookmark WHERE kobo_reading_state_id IN (SELECT id FROM kobo_reading_state WHERE user_id = ?)",
@@ -149,16 +93,15 @@ impl Books {
         }
         db.execute("DELETE FROM user WHERE id = ?", [id])?;
         db.commit()?;
-        Ok(say("/admin", &format!("The account of {} is gone.", user.name)))
+        Ok(())
     }
 
     /// Takes over what a form says about an account and keeps it, or says what
     /// is wrong. `own`: somebody's own profile, which has fewer fields.
-    fn take(&self, user: &mut User, form: &Form, me: &Me, own: bool) -> Result<Option<String>> {
+    pub fn take(&self, user: &mut User, form: &Form, own: bool) -> Result<Option<String>> {
         let get = |n: &str| form.get(n).trim().to_string();
         if !user.guest() {
             match people::mail_address(&get("email")) {
-                Ok(mail) if mail.is_empty() => return Ok(Some("The mail address is missing.".into())),
                 Ok(mail) => user.email = mail,
                 Err(wrong) => return Ok(Some(wrong)),
             }
@@ -167,8 +110,8 @@ impl Books {
             code if languages::name(&code) != code => code,
             _ => "all".into(),
         };
-        for (bit, _) in SWITCHES {
-            user.sees = if form.has(&format!("show_{bit}")) { user.sees | bit } else { user.sees & !bit };
+        for (bit, _) in SWITCHES.iter().filter(|_| form.has("lists")) {
+            user.sees = if form.has(&format!("show_{bit}")) { user.sees | *bit } else { user.sees & !*bit };
         }
         if !own {
             if !user.guest() && !get("name").is_empty() {
@@ -207,57 +150,25 @@ impl Books {
         if let Some(wrong) = save(&db, user)? {
             return Ok(Some(wrong));
         }
-        if own && form.has("theme") {
-            let me = Me::new(user.clone(), me.set.clone());
-            people::remember(&db, &me, "look", "theme", &get("theme"))?;
-        }
         db.commit()?;
         Ok(None)
     }
 
-    fn form(&self, db: &Connection, me: &Me, user: &User, own: bool) -> Result<String> {
-        let mut out =
-            String::from("<form method=\"post\"><div class=\"card\"><h2>Account</h2><div class=\"fields\">");
-        if !user.guest() {
-            if !own {
-                out += &field("name", "Name", &user.name, " maxlength=\"64\" autocomplete=\"off\" required");
-            }
-            out += &field(
-                "email",
-                "Mail address",
-                &user.email,
-                " type=\"email\" multiple autocomplete=\"email\" required",
-            );
-            if !own {
-                let words = if user.id == 0 { "Password" } else { "New password" };
-                out += &field("password", words, "", " type=\"password\" autocomplete=\"new-password\"");
-            }
-        }
-        out += "</div></div><div class=\"card\"><h2>Look</h2><div class=\"fields\">";
-        if own {
-            let themes = [("", "Like the system"), ("light", "Light"), ("dark", "Dark")];
-            let themes = themes.map(|t| (t.0.to_string(), t.1.to_string()));
-            out += &select("theme", "Theme", user.view("look", "theme"), &themes);
-        }
+    /// The fields about books for an account's form.
+    pub fn form(&self, user: &User, own: bool) -> Result<String> {
+        let set = self.settings();
+        let db = self.db()?;
+        let me = Me::nobody(set.clone());
+        let mut out = String::new();
         let group = library::Group::of("language").expect("one of the groups");
-        let codes = library::rows(db, "SELECT lang_code FROM languages ORDER BY 1", me, &[], |r| {
+        let codes = library::rows(&db, "SELECT lang_code FROM languages ORDER BY 1", &me, &[], |r| {
             r.get::<_, String>(0)
         })?;
         let mut spoken = vec![("all".to_string(), "All languages".to_string())];
         spoken.extend(codes.into_iter().map(|c| (c.clone(), group.label(&c))));
         out += &select("default_language", "Show books in", &user.language, &spoken);
-        out += "</div><fieldset><legend>Lists</legend><div class=\"checks\">";
-        for (bit, words) in SWITCHES {
-            if user.guest()
-                && matches!(bit, people::READ | people::ARCHIVED | people::DOWNLOADED | people::TABLE)
-            {
-                continue;
-            }
-            out += &check(&format!("show_{bit}"), words, user.sees & bit != 0);
-        }
-        out += "</div></fieldset></div>";
         if !own {
-            out += "<div class=\"card\"><h2>Rights</h2><div class=\"checks\">";
+            out += "<h3>Rights</h3><div class=\"checks\">";
             for (bit, name, words) in ROLES {
                 if !(user.guest() && matches!(bit, ADMIN | PASSWORD | PUBLIC_SHELVES)) {
                     out += &check(name, words, user.may(bit));
@@ -267,46 +178,37 @@ impl Books {
             let many = " data-names=\"tags\" data-many";
             out += &field("allowed_tags", "Only books with one of these tags", &user.allowed_tags, many);
             out += &field("denied_tags", "No books with one of these tags", &user.denied_tags, many);
-            if me.set.limited.is_some() {
-                let name = library::columns(db, me)?.into_iter().find(|c| c.id == me.set.restricted_column);
+            if set.limited.is_some() {
+                let name = library::columns(&db, &me)?.into_iter().find(|c| c.id == set.restricted_column);
                 let name = name.map(|c| c.name).unwrap_or_default();
-                out += &field(
-                    "allowed_values",
-                    &format!("Only books with one of these values in “{name}”"),
-                    &user.allowed_values,
-                    "",
-                );
-                out += &field(
-                    "denied_values",
-                    &format!("No books with one of these values in “{name}”"),
-                    &user.denied_values,
-                    "",
-                );
+                let words = format!("Only books with one of these values in “{name}”");
+                out += &field("allowed_values", &words, &user.allowed_values, "");
+                let words = format!("No books with one of these values in “{name}”");
+                out += &field("denied_values", &words, &user.denied_values, "");
             }
-            out += "</div></div>";
+            out += "</div>";
         }
-        if me.set.kobo && !user.guest() {
-            out += "<div class=\"card\"><h2>What the Kobo gets</h2>";
-            out += &check(
-                "kobo_only_shelves_sync",
-                "Only books on shelves marked for the Kobo",
-                user.only_shelves,
-            );
-            out += "<p class=\"muted\">Switching this on moves all other books on the Kobo to the archive.</p></div>";
+        out += "<input type=\"hidden\" name=\"lists\" value=\"1\"><details><summary>Lists in the OPDS catalogue</summary><div class=\"checks\">";
+        for (bit, words) in SWITCHES {
+            let own = matches!(bit, people::READ | people::ARCHIVED | people::DOWNLOADED);
+            if !matches!(bit, people::TABLE | people::RANDOM_ROW) && !(user.guest() && own) {
+                out += &check(&format!("show_{bit}"), words, user.sees & bit != 0);
+            } else if user.sees & bit != 0 {
+                add!(out, "<input type=\"hidden\" name=\"show_{bit}\" value=\"on\">");
+            }
         }
-        Ok(out + "<p><button class=\"main\">Save</button></p></form>")
+        out += "</div></details>";
+        if set.kobo && !user.guest() {
+            let words = "The Kobo gets only books on shelves marked for it";
+            out += &check("kobo_only_shelves_sync", words, user.only_shelves);
+        }
+        Ok(out)
     }
 
     /// Makes, deletes or refreshes the tie between a Kobo and an account.
-    pub fn tie(self: &Arc<Self>, req: &Req, me: &Me, what: &str, user: Option<&str>) -> Result<Res> {
-        let id = user.map_or(Ok(me.user.id), number)?;
-        if me.user.guest() || (id != me.user.id && !me.user.may(ADMIN)) {
-            bail!(Status(403));
-        }
-        let to = if id == me.user.id { "/me#kobo".to_string() } else { format!("/admin/user/{id}#kobo") };
-        if !req.is_post() {
-            return Ok(Res::redirect(to));
-        }
+    /// Gives what to say.
+    pub fn tie(self: &Arc<Self>, id: i64, what: &str) -> Result<&'static str> {
+        let me = Me::nobody(self.settings());
         let db = self.db()?;
         people::user(&db, id)?.filter(|u| !u.guest()).ok_or(Status(404))?;
         let words = match what {
@@ -320,23 +222,24 @@ impl Books {
                 }
                 let sql = "SELECT book FROM data WHERE format = 'EPUB' AND book NOT IN
                            (SELECT book FROM data WHERE format = 'KEPUB') ORDER BY book";
-                let books = library::rows(&db, sql, me, &[], |r| r.get(0))?;
+                let books = library::rows(&db, sql, &me, &[], |r| r.get(0))?;
                 db.commit()?;
                 drop(db);
                 self.convert(books);
-                return Ok(Res::redirect(to));
+                return Ok("The Kobo has an address now.");
             }
             "drop" => {
                 db.execute("DELETE FROM remote_auth_token WHERE user_id = ? AND token_type = 1", [id])?;
                 "The Kobo is no longer connected."
             }
-            _ => {
+            "again" => {
                 db.execute("DELETE FROM kobo_synced_books WHERE user_id = ?", [id])?;
                 "The Kobo gets all books again at its next sync."
             }
+            _ => bail!(Status(404)),
         };
         db.commit()?;
-        Ok(say(to, words))
+        Ok(words)
     }
 }
 
@@ -414,35 +317,35 @@ fn token(db: &Connection, user: i64) -> Result<Option<String>> {
     Ok(db.query_row(sql, [user], |r| r.get(0)).optional()?)
 }
 
-/// How to connect a Kobo.
-fn kobo_card(db: &Connection, req: &Req, me: &Me, user: &User) -> Result<String> {
-    if !me.set.kobo {
-        return Ok(String::new());
-    }
-    let id = user.id;
-    let mut out = String::from("<div class=\"card\" id=\"kobo\"><h2>Kobo</h2>");
-    match token(db, id)? {
-        None => {
-            out += "<p>A Kobo can sync with this library: books, shelves and reading positions.</p>";
-            out += &button(&format!("/kobo_auth/generate_auth_token/{id}"), "main", "", "Connect a Kobo");
+impl Books {
+    /// How to connect a Kobo, for a user's own settings.
+    pub fn kobo_box(&self, req: &Req, id: i64) -> Result<String> {
+        if !self.settings().kobo {
+            return Ok(String::new());
         }
-        Some(token) => {
-            add!(
-                out,
-                "<p>Connect the Kobo to a computer, open <code>.kobo/Kobo/Kobo eReader.conf</code> on it and write \
-                 below <code>[OneStoreServices]</code>:</p><pre class=\"copy\">api_endpoint={}/kobo/{}</pre>\
-                 <p class=\"muted\">Whoever knows this address can read as {}. Keep it to yourself.</p><div class=\"row\">",
-                esc(&req.origin()),
-                esc(&token),
-                esc(&user.name)
-            );
-            out += &button(&format!("/ajax/fullsync/{id}"), "", "", "Send all books again");
-            let ask = " data-ask=\"Disconnect the Kobo? It stops syncing until you give it a new address.\"";
-            out += &button(&format!("/kobo_auth/deleteauthtoken/{id}"), "danger", ask, "Disconnect");
-            out += "</div>";
+        let mut out = String::from("<section class=\"box\" id=\"kobo\"><h2>Kobo</h2>");
+        match token(&*self.db()?, id)? {
+            None => {
+                out += "<p>A Kobo can sync with this library: books, shelves and reading positions.</p>";
+                out += &act("/settings/kobo/make", "main", "", "Connect a Kobo", "");
+            }
+            Some(token) => {
+                add!(
+                    out,
+                    "<p>Connect the Kobo to a computer, open <code>.kobo/Kobo/Kobo eReader.conf</code> on it and write \
+                     below <code>[OneStoreServices]</code>:</p><pre>api_endpoint={}/kobo/{}</pre>\
+                     <p class=\"dim\">Whoever knows this address can read your books. Keep it to yourself.</p><div class=\"row\">",
+                    esc(&req.origin()),
+                    esc(&token)
+                );
+                out += &act("/settings/kobo/again", "", "", "Send all books again", "");
+                let ask = "Disconnect the Kobo? It stops syncing until you give it a new address.";
+                out += &act("/settings/kobo/drop", "danger", "", "Disconnect", ask);
+                out += "</div>";
+            }
         }
+        Ok(out + "</section>")
     }
-    Ok(out + "</div>")
 }
 
 #[cfg(test)]

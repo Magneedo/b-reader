@@ -5,7 +5,7 @@
 //! accounts, shelves and reading states. Both stay as they were, so the old
 //! program could go on at any time.
 
-mod admin;
+pub mod admin;
 mod audio;
 mod comic;
 mod edit;
@@ -18,9 +18,10 @@ mod kepub;
 mod kobo;
 mod languages;
 mod library;
+mod many;
 mod opds;
 mod opf;
-mod pages;
+pub mod pages;
 mod pdf;
 pub mod people;
 mod pictures;
@@ -28,7 +29,7 @@ mod reader;
 mod search;
 mod shelves;
 mod tags;
-mod users;
+pub mod users;
 
 use std::collections::HashMap;
 use std::ops::Deref;
@@ -39,10 +40,11 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use anyhow::{Context, Result, bail};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::accounts;
 use crate::http::{Req, Res, Status};
+use crate::sync::Change;
 use crate::{db, util};
 use people::User;
 
@@ -52,6 +54,8 @@ pub struct Books {
     /// Ours: small covers, temporary files.
     cache: PathBuf,
     config: PathBuf,
+    /// Where places and favourites are.
+    own: PathBuf,
     open: Mutex<Open>,
     set: RwLock<Arc<Settings>>,
     jobs: Mutex<Vec<files::Job>>,
@@ -106,6 +110,8 @@ pub struct Settings {
 /// Who asks, and the rules that apply.
 pub struct Me {
     pub user: User,
+    /// The account of the web app; none for guests.
+    pub account: Option<accounts::Me>,
     pub set: Arc<Settings>,
     /// Values for the names in `scope`.
     pub values: Vec<(&'static str, Value)>,
@@ -136,11 +142,12 @@ impl Drop for Db<'_> {
     }
 }
 
-fn open(config: &Path, library: &Path) -> Result<Open> {
+fn open(config: &Path, library: &Path, own: &Path) -> Result<Open> {
     let db = db::open(&config.join("app.db"))?;
     let path = library.join("metadata.db");
     let info = std::fs::metadata(&path).with_context(|| format!("cannot open {}", path.display()))?;
     db.execute("ATTACH DATABASE ? AS lib", [path.to_str().context("odd path")?])?;
+    db.execute("ATTACH DATABASE ? AS own", [own.to_str().context("odd path")?])?;
     // The library may be copied over while we run, so it is neither mapped nor
     // given a write-ahead log.
     db.execute_batch("PRAGMA lib.mmap_size = 0; PRAGMA lib.synchronous = NORMAL;")?;
@@ -258,15 +265,16 @@ fn articles(rule: &str) -> Vec<String> {
 }
 
 impl Books {
-    pub fn load(library: &Path, config: &Path, cache: &Path) -> Result<Books> {
+    pub fn load(library: &Path, config: &Path, cache: &Path, own: &Path) -> Result<Books> {
         std::fs::create_dir_all(cache).with_context(|| format!("cannot write to {}", cache.display()))?;
         let (library, config, cache) = (library.to_path_buf(), config.to_path_buf(), cache.to_path_buf());
-        let open = open(&config, &library)?;
+        let open = open(&config, &library, own)?;
         let set = Arc::new(Settings::load(&open.db)?);
         let books = Books {
             library,
             cache,
             config,
+            own: own.to_path_buf(),
             open: Mutex::new(open),
             set: RwLock::new(set),
             jobs: Mutex::default(),
@@ -299,7 +307,7 @@ impl Books {
         let file = std::fs::metadata(self.library.join("metadata.db")).map(|i| (i.dev(), i.ino()));
         let replaced = file.is_ok_and(|f| f != held.file);
         if replaced {
-            *held = open(&self.config, &self.library)?;
+            *held = open(&self.config, &self.library, &self.own)?;
         }
         held.db.execute_batch("BEGIN")?;
         let db = Db(held);
@@ -312,20 +320,16 @@ impl Books {
     }
 
     /// The library's side of an account, or the guest if there may be one.
-    pub fn who(&self, req: &Req, me: Option<&accounts::Me>) -> Result<Option<Me>> {
+    pub fn who(&self, me: Option<&accounts::Me>) -> Result<Option<Me>> {
         let set = self.settings();
         let db = self.db()?;
-        if let Some(id) = me.and_then(|m| m.books)
-            && let Some(user) = people::user(&db, id)?
+        if let Some(me) = me
+            && let Some(user) = me.books.map_or(Ok(None), |id| people::user(&db, id))?
         {
-            return Ok(Some(Me::new(user, set)));
+            return Ok(Some(Me::new(user, set).with(me)));
         }
-        let mut guest = people::guest(&db, &set)?;
-        if let Some(user) = &mut guest {
-            let views = req.cookie("views").and_then(|v| serde_json::from_str(&util::decode(v)).ok());
-            user.views = views.unwrap_or_default();
-        }
-        Ok(guest.map(|u| Me::new(u, set)))
+        let guest = people::guest(&db, &set)?.map(|u| Me::new(u, set));
+        Ok(guest.map(|g| if let Some(me) = me { g.with(me) } else { g }))
     }
 
     /// Who sent the request, from the Kobo's key in its address.
@@ -334,8 +338,12 @@ impl Books {
         let sql = "SELECT user_id FROM remote_auth_token WHERE auth_token = ? AND token_type = 1";
         let id = db.prepare_cached(sql)?.query_row([token], |r| r.get::<_, i64>(0));
         let user = id.ok().map(|id| people::user(&db, id)).transpose()?.flatten();
+        drop(db);
         let mut me = Me::new(user.ok_or(Status(401))?, self.settings());
         me.token = token.to_string();
+        if let Some(account) = crate::server().accounts.of_books(me.user.id)? {
+            me = me.with(&account);
+        }
         Ok(me)
     }
 
@@ -368,95 +376,111 @@ impl Books {
             ["robots.txt"] => return Ok(Res::text("User-agent: *\nDisallow: /\n")),
             _ => {}
         }
-        let me = self.who(req, me)?.ok_or(Status(403))?;
+        let me = self.who(me)?.ok_or(Status(403))?;
         self.page_for(req, &me, &path)
     }
 
     /// What people see in a browser.
     fn page_for(self: &Arc<Self>, req: &mut Req, me: &Me, path: &[&str]) -> Result<Res> {
         use files::{Client, Which};
-        let post = || if req.is_post() { Ok(()) } else { Err(Status(405)) };
         match path {
             ["cover", id] => return self.cover(req, me, Which::Id(number(id)?), "og"),
             ["cover", id, size] => return self.cover(req, me, Which::Id(number(id)?), size),
             ["download", id, format, ..] if id.parse::<i64>().is_ok() => {
                 return self.download(req, me, number(id)?, format, Client::Browser);
             }
-            ["book", id] => return self.book(req, me, number(id)?),
-            ["shelf", rest @ ..] => return self.shelf(req, me, rest),
-            ["simpleshelf", id] => return Ok(Res::redirect(format!("/shelf/{}", number(id)?))),
-            ["me"] => return self.profile(req, me),
-            ["admin"] => return self.admin(req, me),
-            ["admin", "view" | "viewconfig" | "config" | "usertable" | "dbconfig"] => {
-                return Ok(Res::redirect("/admin"));
-            }
-            ["admin", "user", "new"] => return self.account(req, me, 0),
-            ["admin", "user", id] => return self.account(req, me, number(id)?),
-            ["admin", "user", id, "delete"] => {
-                post()?;
-                return self.delete_account(me, number(id)?);
-            }
-            ["admin", "book", id] => return self.editor(req, me, number(id)?),
-            ["admin", "book", id, "find"] => return self.find(req, me, number(id)?),
-            ["admin", "book", "convert", id] => {
-                post()?;
-                return self.convert_one(me, number(id)?);
-            }
-            ["delete", id] => {
-                post()?;
-                return self.delete(me, number(id)?, None);
-            }
-            ["delete", id, kind] => {
-                post()?;
-                return self.delete(me, number(id)?, Some(kind));
-            }
-            ["ajax", "mergebooks"] => {
-                post()?;
-                return self.merge(req, me);
-            }
-            ["upload"] => return self.upload(req, me),
-            ["stats"] => return self.numbers(req, me),
-            ["tasks"] => return self.tasks(req, me),
-            ["kobo_auth", "generate_auth_token", user] => return self.tie(req, me, "make", Some(user)),
-            ["kobo_auth", "deleteauthtoken", user] => return self.tie(req, me, "drop", Some(user)),
-            ["ajax", "fullsync"] => return self.tie(req, me, "again", None),
-            ["ajax", "fullsync", user] => return self.tie(req, me, "again", Some(user)),
-            ["ajax", what @ ("toggleread" | "togglearchived"), id] => {
-                post()?;
-                return self.toggle(req, me, what, number(id)?);
-            }
-            [one] => {
-                if let Some(kind) = one.strip_prefix("get_").and_then(|k| k.strip_suffix("_json")) {
-                    return self.suggest(req, me, kind);
-                }
-                if let Some(group) = library::Group::of(one) {
-                    return self.names(req, me, group);
-                }
-            }
+            ["library", rest @ ..] => return self.library(req, me, rest),
             _ => {}
         }
-        self.browse(req, me, path)
+        match pages::moved(req, path) {
+            Some(to) => Ok(Res::redirect(to)),
+            None => bail!(Status(404)),
+        }
     }
 
-    /// Read or not, archived or not.
-    fn toggle(&self, req: &Req, me: &Me, what: &str, id: i64) -> Result<Res> {
-        if me.user.guest() {
-            bail!(Status(403));
+    /// Everything below /library.
+    fn library(self: &Arc<Self>, req: &mut Req, me: &Me, path: &[&str]) -> Result<Res> {
+        let post = req.is_post();
+        match path {
+            [] => self.list(req, me),
+            ["fields"] => self.fields(req, me),
+            ["by", kind] => self.names(me, kind),
+            ["names", kind] => self.suggest(req, me, kind),
+            ["shelves"] => self.shelves(me),
+            ["shelf", id] => self.edit_shelf(req, me, if *id == "new" { 0 } else { number(id)? }),
+            ["shelf", id, "delete"] if post => self.delete_shelf(me, number(id)?),
+            ["shelf", id, what @ ("add" | "remove"), book] if post => {
+                self.put(me, *what == "add", number(id)?, number(book)?)
+            }
+            ["add"] => self.upload(req, me),
+            ["many"] if post => self.many(req, me),
+            ["book", id] => self.book(me, number(id)?),
+            ["book", id, "edit"] => self.editor(req, me, number(id)?),
+            ["book", id, "find"] => self.find(req, me, number(id)?),
+            ["book", id, "convert"] if post => self.convert_one(me, number(id)?),
+            ["book", id, "delete"] if post => self.delete(me, number(id)?, None),
+            ["book", id, "delete", kind] if post => self.delete(me, number(id)?, Some(kind)),
+            ["book", id, what @ ("finished" | "favorite" | "archived")] if post => {
+                let id = number(id)?;
+                self.turn(me, what, &[id], None)?;
+                Ok(Res::redirect(format!("/library/book/{id}")))
+            }
+            _ => bail!(Status(404)),
         }
+    }
+
+    /// Finished or not, a favourite or not, archived or not; `on`: which of
+    /// them it should be, or the other than now.
+    fn turn(&self, me: &Me, what: &str, books: &[i64], on: Option<bool>) -> Result<()> {
+        let account = me.account.as_ref().filter(|_| !me.user.guest()).ok_or(Status(403))?;
+        let mut changes = vec![];
+        {
+            let db = self.db()?;
+            for id in books {
+                let mut b = library::by_id(&db, me, *id)?.ok_or(Status(404))?;
+                library::mark(&db, me, std::slice::from_mut(&mut b))?;
+                let now = match what {
+                    "finished" => b.read == 1,
+                    "favorite" => b.favorite,
+                    _ => b.archived,
+                };
+                let on = on.unwrap_or(!now);
+                match what {
+                    _ if on == now => continue,
+                    "archived" => {
+                        kobo::archive(&db, me.user.id, *id, on)?;
+                        continue;
+                    }
+                    "finished" => kobo::read(&db, me, *id, Some(on))?,
+                    _ => {}
+                }
+                let value = if on { true.into() } else { serde_json::Value::Null };
+                changes.push(Change::new(&b.doc(), what, "", value));
+            }
+            db.commit()?;
+        }
+        crate::server().apply(account, &changes)
+    }
+
+    /// Hears what devices say: finished books are marked where Calibre-Web
+    /// marks them.
+    pub fn told(&self, me: &accounts::Me, news: &[Change]) -> Result<()> {
+        let news: Vec<&Change> =
+            news.iter().filter(|n| n.kind == "finished" && n.doc.starts_with("book:")).collect();
+        let Some(me) = self.who(Some(me))?.filter(|m| !news.is_empty() && !m.user.guest()) else {
+            return Ok(());
+        };
         let db = self.db()?;
-        let mut book = library::by_id(&db, me, id)?.ok_or(Status(404))?;
-        if what == "toggleread" {
-            kobo::read(&db, me, id, None)?;
-        } else {
-            library::mark(&db, me, std::slice::from_mut(&mut book))?;
-            kobo::archive(&db, me.user.id, id, !book.archived)?;
+        for one in news {
+            let sql = "SELECT id FROM books WHERE uuid = ?";
+            let id = db.prepare_cached(sql)?.query_row([&one.doc[5..]], |r| r.get::<_, i64>(0)).optional()?;
+            let Some(id) = id else { continue };
+            // A book one may not see is none of this reader's business.
+            if library::by_id(&db, &me, id)?.is_some() {
+                kobo::read(&db, &me, id, Some(one.value == true))?;
+            }
         }
-        db.commit()?;
-        // Scripts ask like this; people come from a form.
-        if req.header("x-requested-with") == Some("XMLHttpRequest") {
-            return Ok(Res::text(""));
-        }
-        Ok(Res::redirect(format!("/book/{id}")))
+        db.commit()
     }
 }
 

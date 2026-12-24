@@ -22,6 +22,7 @@ mod html;
 mod http;
 mod select;
 mod session;
+mod settings;
 mod sync;
 mod text;
 mod time;
@@ -36,13 +37,14 @@ use anyhow::{Context, Result, bail};
 
 use crate::accounts::{Accounts, Me};
 use crate::http::{App, Req, Res, Status};
+use crate::sync::{Change, Sync};
 
 /// The whole program, for its parts to find each other.
 pub struct Server {
     pub accounts: Accounts,
     pub books: Arc<books::Books>,
     pub feeds: &'static feeds::Rss,
-    pub sync: sync::Sync,
+    pub sync: Sync,
 }
 
 static SERVER: OnceLock<Server> = OnceLock::new();
@@ -102,12 +104,48 @@ impl Server {
             }
             "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
             "feeds" => feeds::web::serve(req, me),
+            "search" => self.search(req, me),
+            "settings" => settings::serve(req, me),
             // Addresses of the old programs.
             "login" => Ok(Res::redirect("/sign-in")),
             "logout" => Ok(Res::redirect("/")),
             "register" => Ok(Res::redirect("/sign-up")),
             _ => self.books.pages(req, me),
         }
+    }
+
+    /// Books and articles with the same words.
+    fn search(&self, req: &Req, me: Option<&Me>) -> Result<Res> {
+        let words = req.arg("q").unwrap_or_default();
+        let words = words.trim();
+        let mut out = format!(
+            "<div class=\"bar\"><form role=\"search\"><label class=\"search\">{}<input type=\"search\" name=\"q\" value=\"{}\" \
+             placeholder=\"Search books and articles\" aria-label=\"Search books and articles\" maxlength=\"200\"{}></label></form></div>",
+            web::icon("search"),
+            html::esc(words),
+            if words.is_empty() { " autofocus" } else { "" }
+        );
+        if words.is_empty() {
+            out += &web::empty("search", "Find a book or an article.");
+        } else {
+            let (books, articles) = (self.books.found(me, words)?, feeds::web::found(me, words, 30)?);
+            if books.is_empty() && articles.is_empty() {
+                out += &web::empty("search", &format!("Nothing found for “{words}”."));
+            }
+            out += &books;
+            if !articles.is_empty() {
+                out += "<section aria-labelledby=\"articles\"><div class=\"bar\"><h2 id=\"articles\">Articles</h2></div><ul class=\"rows\">";
+                out += &articles;
+                out += "</ul></section>";
+            }
+        }
+        Ok(web::page_with(me, web::At::Search, "Search", &out, "", &books::pages::FILES))
+    }
+
+    /// Takes in what happened here, for all devices of this account.
+    pub fn apply(&self, me: &Me, changes: &[Change]) -> Result<()> {
+        let news = self.sync.apply(me, changes)?.taken;
+        self.books.told(me, &news)
     }
 
     /// Makes an account with a place on both sides, or says why not.
@@ -143,10 +181,11 @@ impl App for &'static Server {
 fn run(args: &[String]) -> Result<()> {
     let data = Path::new(args.first().context("usage: b-reader-server <data folder> [<address>]")?);
     util::step_down(data)?;
-    let books = books::Books::load(&data.join("library"), &data.join("books"), &data.join("cache"))?;
+    let own = data.join("server.db");
+    let sync = Sync::load(&own)?;
+    let books = books::Books::load(&data.join("library"), &data.join("books"), &data.join("cache"), &own)?;
     let feeds = feeds::start(&data.join("feeds"))?;
     let accounts = Accounts::load(data, &books, feeds)?;
-    let sync = sync::Sync::load(&data.join("server.db"))?;
     let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds, sync });
     let given = args.get(1).map(String::as_str);
     let usual = std::env::var_os("LISTEN_FDS").is_none().then_some("127.0.0.1:8087");

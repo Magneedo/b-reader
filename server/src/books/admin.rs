@@ -1,63 +1,40 @@
 //! For administrators: accounts, the settings of the old program that still
 //! mean something, numbers, and what runs in the background.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::library;
-use super::pages::{say, size};
-use super::people::{self, ADMIN, GUEST, ROLES, SWITCHES};
+use super::pages::size;
+use super::people::{GUEST, ROLES, SWITCHES};
 use super::users::names;
 use super::{Books, Me, Settings};
 use crate::add;
 use crate::html::esc;
-use crate::http::{Form, Req, Res, Status};
+use crate::http::Form;
 use crate::web::{check, field, select};
 
 impl Books {
-    /// Accounts and settings.
-    pub fn admin(&self, req: &mut Req, me: &Me) -> Result<Res> {
-        me.need(ADMIN)?;
-        if req.is_post() {
-            let form = req.form(256 << 10, &self.cache)?;
-            {
-                let db = self.db()?;
-                store(&db, me, &form)?;
-                db.commit()?;
-            }
-            self.rules()?;
-            return Ok(say("/admin", "Saved."));
-        }
-        let db = self.db()?;
-        let mut out = String::from(
-            "<div class=\"head\"><h1>Administration</h1><a class=\"button\" href=\"/admin/user/new\">New account</a>\
-             <a class=\"button plain\" href=\"/stats\">Numbers</a><a class=\"button plain\" href=\"/tasks\">Background</a></div>\
-             <ul class=\"rows\">",
-        );
-        for u in people::users(&db)? {
-            let what = match (u.guest(), u.may(ADMIN)) {
-                (true, _) if me.set.anonymous => "everybody who is not logged in",
-                (true, _) => "switched off",
-                (_, true) => "administrator",
-                _ => "",
-            };
-            add!(
-                out,
-                "<li><a class=\"grow line\" href=\"/admin/user/{}\">{}</a><small>{what}</small></li>",
-                u.id,
-                esc(&u.name)
-            );
-        }
-        out += "</ul>";
-        out += &settings(&db, me)?;
-        self.page(&db, req, me, "Administration", "admin", &out)
+    /// The library's settings, and what comes back from their form.
+    pub fn rules_form(&self) -> Result<String> {
+        settings(&*self.db()?, &Me::nobody(self.settings()))
     }
 
-    /// How much there is.
-    pub fn numbers(&self, req: &Req, me: &Me) -> Result<Res> {
+    pub fn set_rules(&self, form: &Form) -> Result<()> {
+        {
+            let db = self.db()?;
+            store(&db, &Me::nobody(self.settings()), form)?;
+            db.commit()?;
+        }
+        self.rules()
+    }
+
+    /// How much there is, and what was done in the background since the start.
+    pub fn numbers(&self) -> Result<String> {
+        let me = Me::nobody(self.settings());
         let db = self.db()?;
-        let mut out = String::from("<h1>Numbers</h1><div class=\"card\"><dl>");
+        let mut out = String::from("<section class=\"box\"><h2>Library</h2><dl>");
         for (words, table) in [
             ("Books", "books"),
             ("Authors", "authors"),
@@ -65,44 +42,33 @@ impl Books {
             ("Tags", "tags"),
             ("Publishers", "publishers"),
         ] {
-            let n = library::number(&db, &format!("SELECT count(*) FROM lib.{table}"), me, &[])?;
+            let n = library::number(&db, &format!("SELECT count(*) FROM lib.{table}"), &me, &[])?;
             add!(out, "<dt>{words}</dt><dd>{n}</dd>");
         }
         let sql =
             "SELECT format, count(*), ifnull(sum(uncompressed_size), 0) FROM data GROUP BY 1 ORDER BY 2 DESC";
         let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?));
-        for (kind, n, bytes) in library::rows(&db, sql, me, &[], row)? {
+        for (kind, n, bytes) in library::rows(&db, sql, &me, &[], row)? {
             add!(out, "<dt>{}</dt><dd>{n} files, {}</dd>", esc(&kind), size(bytes));
         }
-        out += "</dl></div>";
-        self.page(&db, req, me, "Numbers", "admin", &out)
-    }
-
-    /// What was done in the background since the start.
-    pub fn tasks(&self, req: &Req, me: &Me) -> Result<Res> {
-        if me.user.guest() {
-            bail!(Status(403));
-        }
-        let mut out = String::from("<h1>Background</h1>");
+        out += "</dl></section>";
         let jobs = self.jobs(|j| j.clone());
-        if jobs.is_empty() {
-            out += "<p class=\"empty\">Nothing was done since the start of the program.</p>";
-        } else {
-            out += "<ul class=\"rows\">";
+        if !jobs.is_empty() {
+            out += "<section class=\"box\"><h2>KEPUBs made since the start</h2><ul class=\"rows\">";
             for j in jobs.iter().rev() {
                 let title = if j.title.is_empty() { format!("Book {}", j.book) } else { j.title.clone() };
                 let state = if j.end.is_empty() { "waiting" } else { &j.end };
+                let id = j.book;
                 add!(
                     out,
-                    "<li><a class=\"grow line\" href=\"/book/{}\">KEPUB of {}</a><small>{}</small></li>",
-                    j.book,
+                    "<li><a class=\"line\" href=\"/library/book/{id}\">{}</a><small>{}</small></li>",
                     esc(&title),
                     esc(state)
                 );
             }
-            out += "</ul>";
+            out += "</ul></section>";
         }
-        self.page(&self.db()?, req, me, "Background", "admin", &out)
+        Ok(out)
     }
 }
 
@@ -149,8 +115,8 @@ fn settings(db: &Connection, me: &Me) -> Result<String> {
         _ => set.password_special,
     };
     let mut out =
-        String::from("<form method=\"post\"><div class=\"card\"><h2>Library</h2><div class=\"fields\">");
-    out += &field("config_calibre_web_title", "Name of the library", &set.name, " maxlength=\"100\"");
+        String::from("<form method=\"post\"><div class=\"box\"><h2>Books</h2><div class=\"fields\">");
+    out += &field("config_calibre_web_title", "Name of the OPDS catalogue", &set.name, " maxlength=\"100\"");
     for ((name, words, least, most), now) in
         NUMBERS[..3].iter().zip([set.per_page, set.random, set.authors_max as i64])
     {
@@ -199,9 +165,9 @@ fn settings(db: &Connection, me: &Me) -> Result<String> {
         *out += "</div>";
     };
     part("Books", &mut out);
-    out += "</div><div class=\"card\"><h2>Kobo</h2>";
+    out += "</div><div class=\"box\"><h2>Kobo</h2>";
     part("Kobo", &mut out);
-    out += "</div><div class=\"card\"><h2>Visitors</h2>";
+    out += "</div><div class=\"box\"><h2>Visitors</h2>";
     part("Visitors", &mut out);
     let domains = |allow: i64| -> Result<String> {
         let all = library::rows(
@@ -219,21 +185,21 @@ fn settings(db: &Connection, me: &Me) -> Result<String> {
     out +=
         &field("domains_1", "Mail addresses that may have an account, like *@example.org", &domains(1)?, "");
     out += &field("domains_0", "Mail addresses that may not", &domains(0)?, "");
-    out += "</div></div><div class=\"card\"><h2>Passwords</h2>";
+    out += "</div></div><div class=\"box\"><h2>Passwords</h2>";
     part("Passwords", &mut out);
     let (name, words, least, most) = NUMBERS[3];
     let length = format!(" type=\"number\" min=\"{least}\" max=\"{most}\"");
     out += "<div class=\"fields\">";
     out += &field(name, words, &set.password_length.to_string(), &length);
-    out += "</div></div><div class=\"card\"><h2>New accounts</h2><fieldset><legend>Rights</legend><div class=\"checks\">";
+    out += "</div></div><div class=\"box\"><h2>New accounts</h2><h3>Rights</h3><div class=\"checks\">";
     for (bit, name, words) in ROLES {
         out += &check(name, words, set.role & bit != 0);
     }
-    out += "</div></fieldset><fieldset><legend>Lists</legend><div class=\"checks\">";
+    out += "</div><h3>Lists in the OPDS catalogue</h3><div class=\"checks\">";
     for (bit, words) in SWITCHES {
         out += &check(&format!("show_{bit}"), words, set.sees & bit != 0);
     }
-    out += "</div></fieldset><div class=\"fields\">";
+    out += "</div><div class=\"fields\">";
     let many = " data-names=\"tags\" data-many";
     out += &field("config_allowed_tags", "Only books with one of these tags", &set.allowed_tags, many);
     out += &field("config_denied_tags", "No books with one of these tags", &set.denied_tags, many);

@@ -212,3 +212,8 @@ dialog dd { color: var(--dim); }
 	dialog[open] { animation: come 0.15s; }
 	@keyframes come { from { opacity: 0; transform: translateY(12px); } }
 }
+
+@media (max-width: 719px) {
+	.bar form:has(> .search) { flex: 1 0 110px; }
+	.bar form:has(> .search) ~ .segments { order: 1; width: 100%; }
+}

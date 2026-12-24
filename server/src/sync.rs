@@ -278,7 +278,9 @@ impl Sync {
         };
         let Some(me) = me else { bail!(Status(401)) };
         let asked = serde_json::from_slice(&req.body(BODY)?).map_err(|_| Status(400))?;
-        Ok(Res::json(&self.answer(&me, &asked)?.0))
+        let (out, taken) = self.answer(&me, &asked)?;
+        crate::server().books.told(&me, &taken)?;
+        Ok(Res::json(&out))
     }
 
     /// Answers a request; also gives what is new to this server, so that others
@@ -353,7 +355,7 @@ mod tests {
     const BOOK: &str = "book:00000000-1111-2222-3333-444444444444";
 
     fn me(id: i64) -> Me {
-        Me { id, name: String::new(), admin: false, books: None, feeds: None, look: String::new() }
+        Me { id, ..Me::default() }
     }
 
     fn with(test: impl FnOnce(&Sync)) {

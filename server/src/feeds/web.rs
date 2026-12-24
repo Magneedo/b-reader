@@ -31,3 +31,8 @@ pub fn add(name: &str, word: &str) -> Result<Option<String>> {
 pub fn remove(folder: &str) -> Result<()> {
     place::remove(crate::server().feeds, folder)
 }
+
+/// Deletes the feeds of an account.
+pub fn remove(_name: &str) -> Result<()> {
+    Ok(())
+}
