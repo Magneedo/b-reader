@@ -465,7 +465,7 @@ pub fn text(web: &Web, feed: &Feed, url: &str, path: &str, filter: &str) -> Resu
         let reply = web.get(feed, &url, ask::PAGE)?;
         let mut body = reply.text();
         if reply.mime() == "text/plain" {
-            body = format!("<pre class=\"text-plain\">{}</pre>", pure::text(&body)).into();
+            body = format!("<pre class=\"text-plain\">{}</pre>", pure::text(&body));
         }
         let dom = dom::parse(&body);
         if let Some(to) = onward(&dom, &reply) {

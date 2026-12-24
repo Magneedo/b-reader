@@ -258,8 +258,9 @@ impl<'a> Call<'a> {
             "" | "identity" => body,
             "gzip" | "x-gzip" => unpack(gzip(&body).context("damaged answer")?, false, self.limit)?,
             "deflate" => {
-                let zlib =
-                    body[0] & 15 == 8 && body.len() > 1 && (body[0] as u32 * 256 + body[1] as u32) % 31 == 0;
+                let zlib = body[0] & 15 == 8
+                    && body.len() > 1
+                    && (body[0] as u32 * 256 + body[1] as u32).is_multiple_of(31);
                 unpack(&body, zlib, self.limit)?
             }
             _ => bail!("unknown compression"),

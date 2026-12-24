@@ -232,7 +232,7 @@ fn scrypt(password: &[u8], salt: &[u8], n: usize, r: usize, p: usize) -> Option<
             }
             mix(&mut x, &mut y);
         }
-        for (to, word) in block.chunks_exact_mut(4).zip(&x) {
+        for (to, word) in block.as_chunks_mut::<4>().0.iter_mut().zip(&x) {
             to.copy_from_slice(&word.to_le_bytes());
         }
     }
@@ -243,7 +243,7 @@ fn scrypt(password: &[u8], salt: &[u8], n: usize, r: usize, p: usize) -> Option<
 fn mix(x: &mut [u32], y: &mut [u32]) {
     let count = x.len() / 16;
     let mut last: [u32; 16] = x[x.len() - 16..].try_into().expect("16 words");
-    for (i, block) in x.chunks_exact(16).enumerate() {
+    for (i, block) in x.as_chunks::<16>().0.iter().enumerate() {
         for (a, b) in last.iter_mut().zip(block) {
             *a ^= b;
         }

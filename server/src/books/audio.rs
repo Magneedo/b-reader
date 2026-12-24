@@ -191,7 +191,7 @@ fn joined(d: &[u8]) -> Vec<u8> {
 fn ended(kind: u8, d: &[u8]) -> (&[u8], &[u8]) {
     let wide = matches!(kind, 1 | 2);
     let at = match wide {
-        true => d.chunks_exact(2).position(|p| p == [0, 0]).map(|n| n * 2),
+        true => d.as_chunks::<2>().0.iter().position(|p| *p == [0, 0]).map(|n| n * 2),
         false => d.iter().position(|b| *b == 0),
     };
     let Some(at) = at else { return (d, &[]) };

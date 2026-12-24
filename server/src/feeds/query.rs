@@ -169,7 +169,7 @@ impl Text<'_> {
             "inurl" if colon => LINK,
             // Without a number it is a word like any other.
             "e" | "f" | "c" | "L" | "l" | "S"
-                if rest[end..].starts_with(|c| c == ':')
+                if rest[end..].starts_with(':')
                     && rest[end + 1..].starts_with(|c: char| c.is_ascii_digit() || c == ',' || c == '*') =>
             {
                 self.at += end + 1;

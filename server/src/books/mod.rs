@@ -156,7 +156,7 @@ fn open(config: &Path, library: &Path, own: &Path) -> Result<Open> {
     db.create_scalar_function("plain", 1, pure, |c| Ok(c.get_raw(0).as_str_or_null()?.map(library::plain)))?;
     // Calibre's triggers call these two.
     db.create_scalar_function("uuid4", 0, any, |_| Ok(uuid4()))?;
-    db.create_scalar_function("title_sort", 1, pure, |c| Ok(c.get::<Option<String>>(0)?))?;
+    db.create_scalar_function("title_sort", 1, pure, |c| c.get::<Option<String>>(0))?;
     Ok(Open { db, file: (info.dev(), info.ino()) })
 }
 
@@ -250,7 +250,7 @@ impl Settings {
     /// "A,The,L'" as the rule the old program reads.
     pub fn rule(words: &str) -> String {
         let quoted = |w: &str| -> String {
-            w.chars().flat_map(|c| [Some('\\').filter(|_| !c.is_alphanumeric()), Some(c)]).flatten().collect()
+            w.chars().flat_map(|c| [(!c.is_alphanumeric()).then_some('\\'), Some(c)]).flatten().collect()
         };
         let all: Vec<String> = words.split(',').filter(|w| !w.is_empty()).map(quoted).collect();
         // Without words nothing may match.
