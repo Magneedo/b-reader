@@ -24,12 +24,12 @@ use crate::{add, text, util};
 
 /// What the reader's page loads.
 pub const FILES: [(&str, &str, &[u8]); 2] = [
-    ("/reader.css", "text/css; charset=utf-8", include_bytes!("../web/reader.css")),
-    ("/reader.js", "text/javascript; charset=utf-8", include_bytes!("../web/reader.js")),
+    ("/reader.css", "text/css; charset=utf-8", crate::packed!("reader.css")),
+    ("/reader.js", "text/javascript; charset=utf-8", crate::packed!("reader.js")),
 ];
 /// What it adds to a chapter.
 pub const CHAPTER: [(&str, &str, &[u8]); 1] =
-    [("/chapter.css", "text/css; charset=utf-8", include_bytes!("../web/chapter.css"))];
+    [("/chapter.css", "text/css; charset=utf-8", crate::packed!("chapter.css"))];
 
 /// A page that may hold a chapter of the same site.
 const SHELL: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \

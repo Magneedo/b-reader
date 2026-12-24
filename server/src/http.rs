@@ -810,7 +810,21 @@ fn connection(app: &impl App, stream: TcpStream) -> io::Result<()> {
 /// Files that are part of the program, under addresses that carry `?v=`.
 pub fn asset(req: &Req, list: &[(&str, &'static str, &'static [u8])]) -> Option<Res> {
     let (_, mime, body) = list.iter().find(|a| a.0 == req.path)?;
-    Some(Res::new(200, mime, *body).keep(365))
+    if !body.starts_with(&[31, 139]) {
+        return Some(Res::new(200, mime, *body).keep(365));
+    }
+    let packed = req.header("accept-encoding").is_some_and(|a| a.contains("gzip"));
+    let res = match packed {
+        true => Res::new(200, mime, *body).with("Content-Encoding", "gzip"),
+        false => Res::new(200, mime, unpacked(body)),
+    };
+    Some(res.with("Vary", "Accept-Encoding").keep(365))
+}
+
+/// What `build.rs` packed, for the few who cannot do it themselves.
+pub fn unpacked(body: &[u8]) -> Vec<u8> {
+    let inside = body.get(10..body.len().saturating_sub(8)).unwrap_or(&[]);
+    miniz_oxide::inflate::decompress_to_vec(inside).unwrap_or_default()
 }
 
 #[cfg(test)]
