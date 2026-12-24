@@ -142,6 +142,8 @@ Any of the three may be missing, but not the library when `books/app.db` is ther
 
 Everybody becomes an account, with their old names and passwords. If each side has a single administrator, those two become one; join others under Settings → Accounts. Apps go on with the passwords and keys they have, as long as the address stays the same. Old addresses of pages lead to the new ones.
 
+**What stays behind.** Sending books by mail, a library on Google Drive, signing in through LDAP, OAuth or a proxy's header, and conversions by Calibre; EPUB becomes KEPUB without it.
+
 **Back.** Stop the program and give the folders back. Highlights, places and favourites from B-Reader stay in `server.db`, which the old programs do not know.
 
 ## Apps
