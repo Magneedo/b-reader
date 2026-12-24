@@ -471,13 +471,15 @@ pub struct Pick<'a> {
     pub max: i64,
     pub limit: i64,
     pub skip: i64,
+    /// Articles read since this second still count as unread, 0 for none.
+    pub since: i64,
 }
 
 impl Default for Pick<'_> {
     fn default() -> Self {
         let sort = ("id", false);
-        let (of, state, query, from, min, max, limit, skip) = (Of::Main, 0, None, 0, 0, 0, -1, 0);
-        Pick { of, state, query, sort, then: sort, from, min, max, limit, skip }
+        let (of, state, query, from, min, max) = (Of::Main, 0, None, 0, 0, 0);
+        Pick { of, state, query, sort, then: sort, from, min, max, limit: -1, skip: 0, since: 0 }
     }
 }
 
@@ -514,6 +516,9 @@ impl Pick<'_> {
         let mut wants = |yes: i64, no: i64, column: &str| match (self.state & yes != 0, self.state & no != 0)
         {
             (true, false) => state.push(format!("e.{column}=1")),
+            (false, true) if self.since > 0 && column == "is_read" => {
+                state.push(format!("(e.is_read=0 OR e.lastUserModified>={})", self.since));
+            }
             (false, true) => state.push(format!("e.{column}=0")),
             _ => {}
         };
@@ -685,13 +690,13 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
     })
 }
 
-/// Reads articles in the order of these numbers, with or without their texts.
-pub fn entries(db: &Connection, ids: &[i64], texts: bool) -> Result<Vec<Entry>> {
+/// Reads articles in the order of these numbers. `text` is what to read of the
+/// text: "content", "''" or a part of it.
+pub fn entries(db: &Connection, ids: &[i64], text: &str) -> Result<Vec<Entry>> {
     let mut stm = db.prepare_cached(&format!(
         "SELECT e.id,guid,title,author,link,date,lastSeen,lastModified,lastUserModified,is_read,is_favorite,\
          id_feed,tags,attributes,(SELECT json_group_object(t.id,t.name) FROM entrytag et JOIN tag t \
-         ON t.id=et.id_tag WHERE et.id_entry=e.id),{} FROM json_each(?) n JOIN entry e ON e.id=n.value ORDER BY n.key",
-        if texts { "content" } else { "''" }
+         ON t.id=et.id_tag WHERE et.id_entry=e.id),{text} FROM json_each(?) n JOIN entry e ON e.id=n.value ORDER BY n.key"
     ))?;
     let ids = format!("[{}]", list(ids));
     Ok(stm.query_map([ids], entry)?.collect::<rusqlite::Result<_>>()?)

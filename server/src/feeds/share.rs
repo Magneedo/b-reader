@@ -39,7 +39,7 @@ pub fn stream(
     let write = move |to: &mut dyn std::io::Write| {
         let (mut out, mut first) = (head, true);
         for ids in ids.chunks(BATCH) {
-            let entries = store::entries(&user.db(), ids, true).map_err(std::io::Error::other)?;
+            let entries = store::entries(&user.db(), ids, "content").map_err(std::io::Error::other)?;
             for entry in &entries {
                 if let Some((feed, category)) = shelf.get(&entry.feed) {
                     each(&mut out, first, entry, feed, category);
@@ -403,14 +403,17 @@ pub fn query(app: &Rss, req: &mut Req) -> Result<Res> {
     let more = view::search(&site, args.get("search"), false)?;
     view.query = super::query::Query::All(vec![view.query, more]);
     let title = saved.get("name").str().to_string();
-    let base = format!("{}/api/query.php?user={name}&t={token}", app.base(req)?);
+    let base = format!("{}/api/query.php?user={name}&t={token}", req.origin());
     let res = match format {
         "opml" => guarded(feeds(&site, view.of, tree)?),
         "json" | "greader" => {
             let ids = view.ids(&site.user.db())?;
             guarded(json(site.user.clone(), ids, &format!("query/{token}"), &plain(&title), false)?)
         }
-        "html" => bail!(Status(501)),
+        "html" => {
+            let about = saved.get("description").str();
+            guarded(super::edit::shared(&site, &view, &title, about, &format!("{base}&f=rss"))?)
+        }
         _ => guarded(rss(
             &site,
             &view,

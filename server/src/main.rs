@@ -20,6 +20,10 @@ mod dom;
 mod feeds;
 mod html;
 mod http;
+#[rustfmt::skip]
+#[path = "../../src/readable.rs"]
+mod readable;
+mod reading;
 mod select;
 mod session;
 mod settings;
@@ -106,6 +110,8 @@ impl Server {
             "feeds" => feeds::web::serve(req, me),
             "search" => self.search(req, me),
             "settings" => settings::serve(req, me),
+            "reading" if req.is_post() => reading::save(req, me.ok_or(Status(403))?),
+            "reading.css" | "marks.js" => http::asset(req, &feeds::web::SHARED).ok_or(Status(404).into()),
             // Addresses of the old programs.
             "login" => Ok(Res::redirect("/sign-in")),
             "logout" => Ok(Res::redirect("/")),

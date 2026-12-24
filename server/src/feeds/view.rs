@@ -190,6 +190,7 @@ impl View {
             max: self.max,
             limit: self.count,
             skip: self.skip,
+            since: 0,
         }
     }
 

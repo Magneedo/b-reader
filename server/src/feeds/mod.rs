@@ -1,13 +1,16 @@
 //! Feeds: reading, fetching and the interfaces that apps sync with.
 
+mod article;
 mod ask;
 mod conf;
+mod edit;
 mod fetch;
 mod fever;
 mod greader;
 mod icons;
 mod manage;
 mod parse;
+mod place;
 mod pure;
 mod query;
 mod regex;
@@ -86,6 +89,7 @@ impl Args {
 
 /// Opens the feeds and keeps fetching them. They live as long as the program.
 pub fn start(data: &Path) -> Result<&'static Rss> {
+    place::begin(data)?;
     let app = Rss::load(data)?;
     if let Ok(list) = std::fs::read_to_string(app.data.join("force-https.txt")) {
         _ = pure::ALSO_SECURE.set(list);
@@ -143,6 +147,10 @@ impl Rss {
 
     pub fn system(&self) -> Result<Arc<Conf>> {
         current(&self.system, &self.data.join("config.php"), conf::SYSTEM)
+    }
+
+    pub fn change(&self, how: impl FnOnce(&mut Val)) -> Result<()> {
+        change(&self.system, &self.data.join("config.php"), conf::SYSTEM, how)
     }
 
     /// Everybody who has a place here, the usual user first.
@@ -250,13 +258,6 @@ impl Rss {
         let salt = util::sha1(self.system()?.get("salt").str().as_bytes());
         Ok(self.data.join(format!("fever/.key-{salt}-{key}.txt")))
     }
-
-    /// The address of this place as the world sees it, without a "/" at the end.
-    pub fn base(&self, req: &Req) -> Result<String> {
-        let system = self.system()?;
-        let base = system.get("base_url").str().trim_matches([' ', '/', '\\', '"']);
-        Ok(if base.len() < "http://a.bc".len() { req.origin() } else { base.to_string() })
-    }
 }
 
 /// Somebody who may read here.
@@ -321,7 +322,7 @@ fn page(app: &Rss, req: &mut Req) -> Result<Res> {
     match args.get("a") {
         "opml" => Ok(greader::guarded(share::feeds(&site, view.of, tree)?)),
         "rss" => {
-            let base = app.base(req)?;
+            let base = req.origin();
             let name = site.system.get("title").str();
             let title = if view.name.is_empty() { name.into() } else { format!("{} | {name}", view.name) };
             let (page, own) = (format!("{base}/i/"), format!("{base}/i/?{}", req.query));

@@ -232,6 +232,12 @@ impl Sync {
         Ok(news)
     }
 
+    /// The counter to ask with for what is new from now on.
+    pub fn now(&self, me: &Me) -> Result<i64> {
+        let sql = "SELECT coalesce(max(n),0) FROM sync WHERE me=?";
+        Ok(self.db().prepare_cached(sql)?.query_row([me.id], |r| r.get(0))?)
+    }
+
     /// Everything that is there about one book or article.
     pub fn of(&self, me: &Me, doc: &str) -> Result<Vec<Change>> {
         let sql = format!("SELECT {COLUMNS} FROM sync WHERE me=? AND doc=? AND value IS NOT NULL");
@@ -311,9 +317,7 @@ impl Sync {
         refused.extend(done.refused.iter().map(|i| places[*i]));
         // A counter ahead of ours comes from before a backup was put back.
         let mut news = self.since(me, 0.max(since))?;
-        let last = "SELECT coalesce(max(n),0) FROM sync WHERE me=?";
-        let last: i64 = self.db().query_row(last, [me.id], |r| r.get(0))?;
-        let again = since > last;
+        let again = since > self.now(me)?;
         if again {
             news = self.since(me, 0)?;
         }

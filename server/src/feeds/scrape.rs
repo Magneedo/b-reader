@@ -17,7 +17,7 @@ use super::{Site, escape, lock, plain, query, view};
 use crate::client::Reply;
 use crate::dom::{self, Dom};
 use crate::time::{self, Zone};
-use crate::{add, util};
+use crate::{add, readable, util};
 
 /// One article as the page has it.
 #[derive(Default)]
@@ -434,7 +434,7 @@ pub fn full(web: &Web, db: &Mutex<Connection>, feed: &Feed, item: &mut Item, sit
     let filter = feed.attrs.get("path_entries_filter").text();
     let (path, filter) = (plain(&feed.path), filter.trim_matches(commas));
     let path = path.trim_matches(commas);
-    if path.is_empty() {
+    if path.is_empty() && !feed.attrs.get("readable").yes() {
         if !filter.is_empty()
             && let Some(less) = without(&item.content, filter)
         {
@@ -457,7 +457,8 @@ pub fn full(web: &Web, db: &Mutex<Connection>, feed: &Feed, item: &mut Item, sit
     Ok(())
 }
 
-/// The parts of a web page that a CSS selector names, clean.
+/// The parts of a web page that a CSS selector names, clean; without one what
+/// looks like the text.
 pub fn text(web: &Web, feed: &Feed, url: &str, path: &str, filter: &str) -> Result<String> {
     let mut url = url.to_string();
     for _ in 0..4 {
@@ -473,6 +474,13 @@ pub fn text(web: &Web, feed: &Feed, url: &str, path: &str, filter: &str) -> Resu
         }
         let base = dom.value(0, "base[href]", "href").trim();
         let base = reply.url.join(base).unwrap_or(reply.url.clone()).to_string();
+        if path.is_empty() {
+            let Some(html) = readable::extract(&body) else {
+                bail!("no text worth calling one is on the page")
+            };
+            let html = pure(&html, &base);
+            return Ok(if filter.is_empty() { None } else { without(&html, filter) }.unwrap_or(html));
+        }
         let out: HashSet<u32> =
             if filter.is_empty() { HashSet::new() } else { dom.all(0, filter).into_iter().collect() };
         let mut html = String::new();

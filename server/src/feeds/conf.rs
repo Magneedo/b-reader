@@ -3,6 +3,7 @@
 //! the order of their keys, and keys this program does not know stay.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -581,10 +582,19 @@ impl Conf {
         Ok(Conf { path: path.to_path_buf(), stamp, all })
     }
 
+    /// The settings of a file that is not there yet.
+    pub fn new(path: &Path, usual: &str) -> Result<Conf> {
+        let all = Val::from_json(usual).context("bad defaults")?;
+        Ok(Conf { path: path.to_path_buf(), stamp: Default::default(), all })
+    }
+
     /// Writes the file whole or not at all and keeps the one before.
     pub fn save(&self) -> Result<()> {
         let new = self.path.with_extension("php.tmp.php");
-        std::fs::write(&new, self.all.php())?;
+        // Hashes of passwords are in there.
+        let mut how = std::fs::File::options();
+        std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o640);
+        how.write(true).create(true).truncate(true).open(&new)?.write_all(self.all.php().as_bytes())?;
         if let Ok(old) = std::fs::metadata(&self.path) {
             std::fs::set_permissions(&new, old.permissions())?;
             std::fs::copy(&self.path, self.path.with_extension("php.bak.php"))?;

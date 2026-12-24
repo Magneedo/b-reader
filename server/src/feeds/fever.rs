@@ -198,7 +198,7 @@ fn items(
         db.prepare(&format!("SELECT id FROM entry WHERE {only} ORDER BY id{order} LIMIT {PAGE}"))?;
     let ids = stm.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
     let mut out = vec![];
-    for e in store::entries(db, &ids, true)? {
+    for e in store::entries(db, &ids, "content")? {
         let feed = feeds.iter().find(|f| f.id == e.feed);
         let bare = feed.is_some_and(|f| f.attrs.get("display_enclosures").bool() == Some(false));
         out.push(Val::from([
