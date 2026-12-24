@@ -364,7 +364,7 @@ impl Run {
             };
             let mut one = News { id, guid, hash, item, quiet: false };
             if id > 0 && first {
-                let old = store::entries(&lock(&self.db), &[id], true)?.pop();
+                let old = store::entries(&lock(&self.db), &[id], "content")?.pop();
                 one.quiet = old.is_some_and(|o| alike(&o, &one.item));
             }
             if !one.quiet {

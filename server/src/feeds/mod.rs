@@ -1,7 +1,9 @@
 //! Feeds: reading, fetching and the interfaces that apps sync with.
 
+mod article;
 mod ask;
 mod conf;
+mod edit;
 mod fetch;
 mod fever;
 mod greader;
@@ -256,13 +258,6 @@ impl Rss {
         let salt = util::sha1(self.system()?.get("salt").str().as_bytes());
         Ok(self.data.join(format!("fever/.key-{salt}-{key}.txt")))
     }
-
-    /// The address of this place as the world sees it, without a "/" at the end.
-    pub fn base(&self, req: &Req) -> Result<String> {
-        let system = self.system()?;
-        let base = system.get("base_url").str().trim_matches([' ', '/', '\\', '"']);
-        Ok(if base.len() < "http://a.bc".len() { req.origin() } else { base.to_string() })
-    }
 }
 
 /// Somebody who may read here.
@@ -327,7 +322,7 @@ fn page(app: &Rss, req: &mut Req) -> Result<Res> {
     match args.get("a") {
         "opml" => Ok(greader::guarded(share::feeds(&site, view.of, tree)?)),
         "rss" => {
-            let base = app.base(req)?;
+            let base = req.origin();
             let name = site.system.get("title").str();
             let title = if view.name.is_empty() { name.into() } else { format!("{} | {name}", view.name) };
             let (page, own) = (format!("{base}/i/"), format!("{base}/i/?{}", req.query));

@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 
 use super::conf::{Conf, SYSTEM, USER, Val};
 use super::{Rss, User, crypt, is_name, write};

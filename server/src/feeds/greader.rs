@@ -323,7 +323,7 @@ fn tags(user: &User) -> Result<Res> {
 }
 
 fn subscriptions(app: &Rss, req: &Req, user: &User) -> Result<Res> {
-    let (system, base) = (app.system()?, app.base(req)?);
+    let (system, base) = (app.system()?, req.origin());
     let mut all = vec![];
     for category in tree(&user.db())? {
         for feed in category.feeds.iter().filter(|f| f.priority > store::HIDDEN) {
