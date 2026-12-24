@@ -332,7 +332,7 @@ mod tests {
     const BOOK: &str = "book:00000000-1111-2222-3333-444444444444";
 
     fn me(id: i64) -> Me {
-        Me { id, name: String::new(), admin: false, books: None, feeds: None }
+        Me { id, name: String::new(), admin: false, books: None, feeds: None, look: String::new() }
     }
 
     fn with(test: impl FnOnce(&Sync)) {
