@@ -151,6 +151,10 @@ const TAGS: &[&str] = &[
 /// Gone with all they hold.
 const DROPPED: &[&str] = &["script", "style", "svg", "template"];
 
+/// What is only text to a browser, tags and all. Within a formula it is a tag
+/// like any other, until somebody takes the formula away.
+const RAW: &[&str] = &["iframe", "noframes", "textarea", "xmp"];
+
 const VOID: &[&str] = &["br", "col", "hr", "img", "source", "track", "wbr"];
 
 /// Harmless on every tag.
@@ -265,6 +269,8 @@ pub fn shown(html: &str, base: &str) -> String {
 
 /// The same for what is already a tree: everything in `top`.
 pub fn write(dom: &Dom, top: u32, base: &str) -> String {
+    let stays =
+        |node: &dom::Node| TAGS.contains(&&*node.name) && !(node.foreign && RAW.contains(&&*node.name));
     let mut out = String::new();
     let mut at = dom.node(top).first;
     while at != NONE {
@@ -273,7 +279,7 @@ pub fn write(dom: &Dom, top: u32, base: &str) -> String {
         let mut inside = node.first != NONE && !DROPPED.contains(&name);
         if name.is_empty() {
             quote(&mut out, &node.text, false);
-        } else if TAGS.contains(&name) {
+        } else if stays(node) {
             start(&mut out, dom, at, base);
             inside &= name != "iframe";
         }
@@ -284,7 +290,7 @@ pub fn write(dom: &Dom, top: u32, base: &str) -> String {
         // Up to the next thing, closing what ends on the way.
         loop {
             let node = dom.node(at);
-            if TAGS.contains(&&*node.name) && !VOID.contains(&&*node.name) {
+            if stays(node) && !VOID.contains(&&*node.name) {
                 out.push_str("</");
                 out.push_str(&node.name);
                 out.push('>');
@@ -297,6 +303,11 @@ pub fn write(dom: &Dom, top: u32, base: &str) -> String {
         }
     }
     out
+}
+
+/// Quotes and the like in a name are allowed, but not everybody reads them so.
+fn is_name(key: &str) -> bool {
+    key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b) || b >= 0x80)
 }
 
 fn start(out: &mut String, dom: &Dom, at: u32, base: &str) {
@@ -315,7 +326,7 @@ fn start(out: &mut String, dom: &Dom, at: u32, base: &str) {
         } else if NOTES.contains(&key) {
         } else if matches!(key, "href" | "src" | "cite" | "poster" | "longdesc") && mine(key) {
             all.push((key, address(name, key, value, base).into()));
-        } else if key.starts_with("data-") || key.starts_with("aria-") || mine(key) {
+        } else if (key.starts_with("data-") || key.starts_with("aria-")) && is_name(key) || mine(key) {
             all.push((key, value.as_ref().into()));
         }
     }
@@ -640,6 +651,12 @@ mod tests {
             assert_eq!(pure(html, BASE), want, "{html}");
         }
         assert_eq!(pure("<a href=x>y</a>", ""), "<a href=\"x\">y</a>");
+        // What only a formula keeps from being text goes, and so do odd names.
+        for raw in RAW {
+            let html = format!("<math><mtext><{raw}><a title='</{raw}><img src=x onerror=y>'>z</a></{raw}>");
+            assert!(!pure(&html, BASE).contains(&format!("<{raw}")), "{raw}");
+        }
+        assert_eq!(pure("<p data-a\"b=1 data-<i=2 data-ok=3>x</p>", BASE), "<p data-ok=\"3\">x</p>");
         assert!(pure(&"<b><i>".repeat(100_000), "").len() > 1000);
     }
 
@@ -649,7 +666,7 @@ mod tests {
             // Browsers read <xmp> in here as text up to its end, wherever that stands.
             (
                 "<math><mi><xmp><a title='</xmp><form action=/x><button>b'>t</a></xmp></mi></math>",
-                "<math><mi><span><a title=\"</xmp><form action=/x><button>b\">t</a></span></mi></math>",
+                "<math><mi><a title=\"</xmp><form action=/x><button>b\">t</a></mi></math>",
             ),
             (
                 "<textarea><b>x</b></textarea><button>y</button>",

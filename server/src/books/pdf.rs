@@ -369,7 +369,7 @@ impl Pdf<'_> {
         let mut data = part(self.file, from, len.min(MOST as u64))?;
         let filters = self.see(dict.get("Filter"));
         let hints = self.see(dict.get("DecodeParms"));
-        for (i, f) in filters.list().iter().enumerate() {
+        for (i, f) in filters.list().iter().take(4).enumerate() {
             if f.is("FlateDecode") {
                 data = match inflate::decompress_to_vec_zlib_with_limit(&data, MOST) {
                     Ok(all) => all,
@@ -382,7 +382,11 @@ impl Pdf<'_> {
                         hint.get(name).number().unwrap_or(or).clamp(1, 1 << 16) as usize
                     };
                     let bits = part("Colors", 1) * part("BitsPerComponent", 8);
-                    data = lines(&data, (part("Columns", 1) * bits).div_ceil(8), bits.div_ceil(8));
+                    let width = (part("Columns", 1) * bits).div_ceil(8);
+                    if width > data.len() {
+                        bail!("damaged");
+                    }
+                    data = lines(&data, width, bits.div_ceil(8));
                 }
             }
         }
@@ -519,5 +523,24 @@ mod tests {
             assert!(!matches!(see(odd), Some(Dict(_) | List(_))), "{odd}");
         }
         assert_eq!(lines(&[2, 1, 2, 2, 1, 1, 1, 5, 1], 2, 1), [1, 2, 2, 3, 5, 6]);
+    }
+
+    #[test]
+    fn a_row_that_is_wider_than_the_file() {
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(b"\x02abc", 6);
+        for (hint, fine) in
+            [("/Columns 3", true), ("/Columns 60000 /Colors 60000 /BitsPerComponent 60000", false)]
+        {
+            let head = format!("1 0 obj <</Length {} /Filter /FlateDecode", packed.len());
+            let mut d = format!("{head} /DecodeParms <</Predictor 12 {hint}>>>> stream\n").into_bytes();
+            d.extend(&packed);
+            let path = std::env::temp_dir().join(format!("b-reader-{}.pdf", crate::util::token(8)));
+            std::fs::write(&path, d).unwrap();
+            let file = File::open(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let pdf = Pdf { file: &file, places: HashMap::new(), trailer: None, last: RefCell::default() };
+            let found = pdf.stream_at(0).map(|s| s.1).unwrap_or_default();
+            assert_eq!(found, if fine { &b"abc"[..] } else { b"" });
+        }
     }
 }

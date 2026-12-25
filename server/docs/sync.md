@@ -9,9 +9,12 @@ All bodies are JSON. Every request but the first carries
 
 ## Signing in
 
-`POST /sync/sign-in` `{"name", "password", "device"}` → `{"token"}`
+`POST /sync/sign-in` `{"name", "password", "device"}` →
+`{"token", "books", "feeds"}`
 
-`device` is what people will see in the list of their devices. An app keeps the
+`device` is what people will see in the list of their devices. `books` says
+whether the account has any, `feeds` what it is called in the Google Reader
+interface, or null when it has none there. An app keeps the
 token and forgets the password. The token is also accepted as the password for
 OPDS (Basic) and for Google Reader (`ClientLogin`). 401: wrong name or password,
 429: too many tries, wait ten minutes. A token that was taken back answers 401.

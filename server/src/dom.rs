@@ -21,7 +21,7 @@ pub struct Node<'a> {
     pub next: u32,
     pub prev: u32,
     /// Inside <svg> or <math>.
-    foreign: bool,
+    pub foreign: bool,
 }
 
 pub struct Dom<'a> {

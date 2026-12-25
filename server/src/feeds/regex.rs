@@ -5,6 +5,8 @@
 const SIZE: usize = 5000;
 /// Steps for one text: a base and some for each byte.
 const STEPS: usize = 100_000;
+/// Places to go back to that one search may remember.
+const WAYS: usize = 1 << 20;
 
 #[derive(Debug)]
 pub struct Regex {
@@ -12,6 +14,12 @@ pub struct Regex {
     slots: usize,
     /// It can only begin where a line does.
     line: bool,
+}
+
+/// What to do when a way leads nowhere: try another, or put a slot back.
+enum Back {
+    Way(usize, usize),
+    Slot(usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -144,7 +152,7 @@ impl Regex {
         let mut slots = vec![usize::MAX; self.slots];
         let mut at = 0;
         loop {
-            if self.run(0, text, at, &mut slots, left).is_some() {
+            if self.run((0, at), text, &mut slots, &mut vec![], left).is_some() {
                 return true;
             }
             let rest = &text[at..];
@@ -161,14 +169,20 @@ impl Regex {
     }
 
     /// Runs the code from `pc` and says where it ended.
-    fn run(&self, pc: usize, text: &str, at: usize, slots: &mut [usize], left: &mut usize) -> Option<usize> {
-        enum Back {
-            Way(usize, usize),
-            Slot(usize, usize),
-        }
-        let (mut pc, mut at) = (pc, at);
-        let mut back = vec![];
+    fn run(
+        &self,
+        (mut pc, mut at): (usize, usize),
+        text: &str,
+        slots: &mut [usize],
+        back: &mut Vec<Back>,
+        left: &mut usize,
+    ) -> Option<usize> {
+        // What is below belongs to somebody else.
+        let floor = back.len();
         loop {
+            if back.len() > WAYS {
+                *left = 0;
+            }
             if *left == 0 {
                 return None;
             }
@@ -214,11 +228,13 @@ impl Regex {
                 Op::Edge(yes) => here((before().is_some_and(word) != next.is_some_and(word)) == *yes),
                 Op::Look { end, not, behind } => {
                     let found = match behind {
-                        None => self.run(pc + 1, text, at, slots, left).is_some(),
+                        None => self.run((pc + 1, at), text, slots, back, left).is_some(),
                         Some(slot) => {
                             slots[*slot] = at;
                             let mut starts = (0..=at).rev().filter(|i| text.is_char_boundary(*i));
-                            starts.any(|i| *left > 0 && self.run(pc + 1, text, i, slots, left).is_some())
+                            starts.any(|i| {
+                                *left > 0 && self.run((pc + 1, i), text, slots, back, left).is_some()
+                            })
                         }
                     };
                     if found != *not {
@@ -227,14 +243,17 @@ impl Regex {
                     }
                     None
                 }
-                Op::Once(end) => match self.run(pc + 1, text, at, slots, left) {
+                Op::Once(end) => match self.run((pc + 1, at), text, slots, back, left) {
                     Some(to) => {
                         (pc, at) = (*end, to);
                         continue;
                     }
                     None => None,
                 },
-                Op::Done => return Some(at),
+                Op::Done => {
+                    back.truncate(floor);
+                    return Some(at);
+                }
             };
             if let Some(n) = go {
                 pc += 1;
@@ -242,6 +261,9 @@ impl Regex {
                 continue;
             }
             loop {
+                if back.len() == floor {
+                    return None;
+                }
                 match back.pop()? {
                     Back::Way(p, a) => {
                         (pc, at) = (p, a);

@@ -313,7 +313,13 @@ impl Sync {
         for (i, one) in list.iter().enumerate() {
             match Change::read(one) {
                 Some(one) => {
-                    changes.push(Change { at: one.at.saturating_add(off).max(0), ..one });
+                    // A slow clock is put right up to now at most: a change that
+                    // follows one from here has our time already.
+                    let at = match one.at.saturating_add(off).max(0) {
+                        at if off > 0 => at.min(now).max(one.at),
+                        at => at,
+                    };
+                    changes.push(Change { at, ..one });
                     places.push(i);
                 }
                 None => refused.push(i),
@@ -349,13 +355,18 @@ fn sign_in(req: &mut Req, accounts: &Accounts) -> Result<Res> {
     let text = |name: &str| asked[name].as_str().unwrap_or("");
     let (name, word) = (text("name"), text("password"));
     let Some(me) = accounts.app(req, name, word)? else { bail!(Status(401)) };
-    if accounts.token(word)?.is_some() {
-        // A token makes no others, or taking it back would not end it.
-        return Ok(Res::json(&json!({ "token": word })));
-    }
-    let device = Some(text("device").trim()).filter(|d| !d.is_empty()).unwrap_or("B-Reader");
-    let token = accounts.new_device(&me, device)?;
-    Ok(Res::json(&json!({ "token": token })).with("Cache-Control", "no-store"))
+    // A token makes no others, or taking it back would not end it.
+    let token = match accounts.token(word)? {
+        Some(_) => word.to_string(),
+        None => {
+            let device = Some(text("device").trim()).filter(|d| !d.is_empty()).unwrap_or("B-Reader");
+            accounts.new_device(&me, device)?
+        }
+    };
+    let open = crate::server().feeds.system()?.get("api_enabled").yes();
+    let feeds = me.feeds.filter(|_| open);
+    let out = json!({ "token": token, "books": me.books.is_some(), "feeds": feeds });
+    Ok(Res::json(&out).with("Cache-Control", "no-store"))
 }
 
 #[cfg(test)]
@@ -454,11 +465,21 @@ mod tests {
             // A clock that is ahead and does not say so cannot win for ever.
             sync.answer(&who, &json!({ "changes": [at(now + year, "place", "", place(3))] })).unwrap();
             assert!(sync.of(&who, BOOK).unwrap()[0].at < now + 5000);
+            // A clock a little slow, on a device that changes what it just heard of.
+            let slow = now - 100_000;
+            for c in 5..9 {
+                let last = sync.of(&who, BOOK).unwrap()[0].at;
+                let next = json!({ "clock": slow, "changes": [at(last + 1, "place", "", place(c))] });
+                sync.answer(&who, &next).unwrap();
+                let now = &sync.of(&who, BOOK).unwrap()[0];
+                assert_eq!(now.value["c"], c);
+                assert!(now.at <= last + 1000);
+            }
             // Who comes too late hears what counts, though it is no news.
             let since = sync.answer(&who, &json!({ "since": 0 })).unwrap().0["now"].clone();
             let late = json!({ "since": since, "changes": [at(now - day, "place", "", place(4))] });
             let late = sync.answer(&who, &late).unwrap().0;
-            assert_eq!(late["changes"][0]["value"]["c"], 3);
+            assert_eq!(late["changes"][0]["value"]["c"], 8);
         });
     }
 

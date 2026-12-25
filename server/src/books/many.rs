@@ -33,6 +33,10 @@ impl Books {
             let asked = Asked::read(&look, me, &library::shown_columns(&db, me)?)?;
             let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
             let shelf = !look.get("shelf").is_empty();
+            if shelf {
+                let shelf = shelves::get(&db, super::number(look.get("shelf"))?)?;
+                shelf.filter(|s| s.visible(me)).ok_or(Status(404))?;
+            }
             let join = if shelf { shelves::BOOKS } else { "" };
             let what = What { join, filter: &asked.filter, args: &args, archived: asked.archived || shelf };
             books = library::list(&db, me, &what, "b.sort", -1, 0, false)?.iter().map(|b| b.id).collect();

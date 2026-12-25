@@ -89,7 +89,10 @@ impl Books {
             "remote_auth_token",
             "user_session",
         ] {
-            db.execute(&format!("DELETE FROM {table} WHERE user_id = ?"), [id])?;
+            // Calibre-Web makes the last one itself, when it needs it.
+            if db.table_exists(None, table)? {
+                db.execute(&format!("DELETE FROM {table} WHERE user_id = ?"), [id])?;
+            }
         }
         db.execute("DELETE FROM user WHERE id = ?", [id])?;
         db.commit()?;

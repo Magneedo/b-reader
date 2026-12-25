@@ -377,7 +377,7 @@ pub fn query(app: &Rss, req: &mut Req) -> Result<Res> {
         return refused(404, "");
     };
     let site = app.site(user)?;
-    let shared = if matches!(format, "atom" | "rss" | "html") { "shareRss" } else { "shareOpml" };
+    let shared = if format == "opml" { "shareOpml" } else { "shareRss" };
     let fits = |q: &&Val| util::same(q.get("token").str(), token) && q.get(shared).yes();
     let Some(saved) = site.conf.get("queries").items().find(fits).cloned() else {
         return refused(404, "");

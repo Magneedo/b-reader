@@ -19,6 +19,8 @@ use crate::web::{self, act as button, check, field, icon_link, said, select, wro
 
 /// The longest file with feeds or articles.
 const FILE: u64 = 64 << 20;
+/// What an archive may hold in all.
+const UNPACKED: u64 = 256 << 20;
 
 pub fn pages(here: &Here, req: &mut Req, path: &[&str]) -> Result<Res> {
     here.mine()?;
@@ -1138,7 +1140,9 @@ fn import(here: &Here, req: &mut Req) -> Result<Res> {
             // Feeds first, then the articles that belong to them.
             let mut order: Vec<usize> = (0..zip.entries.len().min(1000)).collect();
             order.sort_by_key(|i| !zip.entries[*i].name.ends_with("ml"));
+            let mut left = UNPACKED;
             for i in order {
+                left = left.checked_sub(zip.entries[i].size).ok_or(Status(413))?;
                 take(&zip.entries[i].name.clone(), zip.entry(i)?)?;
             }
         } else {

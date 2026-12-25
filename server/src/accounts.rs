@@ -20,8 +20,10 @@ const COOKIE: &str = "b-reader";
 /// Days until an unused sign-in ends: one that should stay, one that should not.
 const LONG: i64 = 365;
 const SHORT: i64 = 2;
-/// How many right passwords are remembered, because checking one takes long.
+/// How many right passwords are remembered, because checking one takes long,
+/// and for how many seconds.
 const KNOWN: usize = 256;
+const FRESH: i64 = 3600;
 
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS account (
@@ -90,7 +92,8 @@ pub struct Session {
 pub struct Accounts {
     db: Mutex<Connection>,
     keeper: Keeper,
-    known: Mutex<Vec<String>>,
+    /// Right passwords, and until when they need no check.
+    known: Mutex<Vec<(String, i64)>>,
     /// What the first administrator must know, while there is none.
     code: Mutex<Option<String>>,
 }
@@ -280,14 +283,14 @@ impl Accounts {
     pub fn check(&self, req: &Req, name: &str, word: &str) -> Result<Option<Me>> {
         let (name, who) = (name.trim(), self.called(name)?);
         let sum = |stored: &str| hash(&format!("{name}\0{word}\0{stored}"));
-        let known = || who.iter().find(|w| lock(&self.known).contains(&sum(&w.1))).map(|w| w.0.clone());
-        if let Some(me) = known() {
-            return Ok(Some(me));
-        }
+        // Before anything else: a known password is a guess like any other.
         let _turn = self.keeper.may_try(req.from())?;
         // Apps ask for many things at once; the first of them was right.
-        if let Some(me) = known() {
-            return Ok(Some(me));
+        let now = time::now();
+        lock(&self.known).retain(|k| k.1 > now);
+        let known = |stored: &str| lock(&self.known).iter().any(|k| k.0 == sum(stored));
+        if let Some((me, _)) = who.iter().find(|w| known(&w.1)) {
+            return Ok(Some(me.clone()));
         }
         for (me, stored) in &who {
             if people::fits(stored, word) || stored.starts_with("$2") && crypt::fits(word, stored) {
@@ -296,7 +299,7 @@ impl Accounts {
                 if known.len() >= KNOWN {
                     known.remove(0);
                 }
-                known.push(sum(stored));
+                known.push((sum(stored), now + FRESH));
                 return Ok(Some(me.clone()));
             }
         }
@@ -334,6 +337,7 @@ impl Accounts {
     }
 
     pub fn leave(&self, req: &Req, res: Res) -> Result<Res> {
+        lock(&self.known).clear();
         if let Some(token) = req.cookie(COOKIE) {
             lock(&self.db).execute("DELETE FROM session WHERE hash = ?", [hash(token)])?;
         }
@@ -369,6 +373,7 @@ impl Accounts {
 
     /// Ends all sign-ins but the one that asks; browsers only, or apps too.
     pub fn end_others(&self, req: Option<&Req>, me: &Me, apps: bool) -> Result<()> {
+        lock(&self.known).clear();
         let this = req.and_then(|r| r.cookie(COOKIE)).map(hash).unwrap_or_default();
         let sql = "DELETE FROM session WHERE account = ? AND hash <> ? AND device <= ?";
         lock(&self.db).execute(sql, params![me.id, this, apps])?;
@@ -426,6 +431,7 @@ impl Accounts {
 
     /// Writes a new password where both old programs look.
     pub fn set_password(&self, me: &Me, word: &str) -> Result<()> {
+        lock(&self.known).clear();
         let app = crate::server();
         if let Some(id) = me.books {
             let hashed = people::hashed(word)?;

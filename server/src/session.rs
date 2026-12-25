@@ -13,6 +13,8 @@ use crate::time;
 /// they have to wait, and for how long.
 const TRIES: [u32; 2] = [5, 50];
 const PAUSE: i64 = 600;
+/// Addresses and neighbourhoods remembered at once.
+const CROWD: usize = 100_000;
 
 #[derive(Default)]
 pub struct Keeper {
@@ -41,9 +43,16 @@ impl Keeper {
         let mut tries = self.tries.lock().unwrap();
         let now = time::now();
         tries.retain(|_, t| t.1 > now);
-        for key in networks(from) {
-            let entry = tries.entry(key).or_default();
-            *entry = (entry.0 + 1, now + PAUSE);
+        for (key, _) in networks(from).into_iter().zip(TRIES) {
+            if tries.len() >= CROWD && !tries.contains_key(&key) {
+                // Those who have to wait go on waiting, if anybody else can go.
+                let over = |n: u32| n >= TRIES[0];
+                let first = tries.iter().min_by_key(|t| (over(t.1.0), t.1.1)).map(|t| *t.0);
+                first.map(|key| tries.remove(&key));
+            }
+            // From the first wrong one on, or somebody's few typing errors a
+            // day add up in a neighbourhood that is never quiet.
+            tries.entry(key).or_insert((0, now + PAUSE)).0 += 1;
         }
     }
 
@@ -78,5 +87,9 @@ mod tests {
         }
         assert!(keeper.may_try("2001:db8:0:ffff::1".parse().unwrap()).is_err());
         assert!(keeper.may_try("2001:db8:1::1".parse().unwrap()).is_ok());
+        // What went wrong counts for ten minutes, however much follows.
+        keeper.tries.lock().unwrap().values_mut().for_each(|t| t.1 = 0);
+        keeper.refused(a);
+        assert!(keeper.tries.lock().unwrap().values().all(|t| t.0 == 1));
     }
 }

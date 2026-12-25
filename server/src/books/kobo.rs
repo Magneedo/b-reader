@@ -201,7 +201,9 @@ impl Books {
         call.body = ask.body.clone();
         call.follow = false;
         for (name, value) in &ask.req.head {
-            if !own(name) && !(note.is_some() && name == "x-kobo-synctoken") {
+            // The store gave the reader its token; a browser's sign-in is ours.
+            let ours = name == "cookie" || name == "authorization" && !value.starts_with("Bearer ");
+            if !own(name) && !ours && !(note.is_some() && name == "x-kobo-synctoken") {
                 call = call.with(name, value.as_str());
             }
         }

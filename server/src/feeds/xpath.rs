@@ -12,6 +12,9 @@ use crate::util::squeeze;
 /// Nodes that one page may cost altogether: enough for any real one.
 const STEPS: usize = 50_000_000;
 const DEEPEST: usize = 24;
+/// Letters of one path, and signs like "or" in it: each is a step deeper.
+const LONGEST: usize = 20_000;
+const SIGNS_IN_ALL: usize = 300;
 
 /// Something in the page and 0, or the number of one of its attributes from 1.
 pub type At = (u32, u32);
@@ -103,10 +106,12 @@ const CALLS: [(&str, usize, usize); 27] = [
 struct Reader<'a> {
     rest: &'a str,
     depth: usize,
+    signs: usize,
 }
 
 pub fn read(text: &str) -> Result<Expr> {
-    let mut from = Reader { rest: text, depth: 0 };
+    ensure!(text.len() <= LONGEST, "a path is too long");
+    let mut from = Reader { rest: text, depth: 0, signs: 0 };
     let expr = from.two(0)?;
     ensure!(from.rest.trim().is_empty(), "odd place in a path: {}", from.rest.trim());
     Ok(expr)
@@ -154,6 +159,8 @@ impl<'a> Reader<'a> {
         }
         let mut left = self.two(level + 1)?;
         while let Some(sign) = signs.iter().find(|s| self.takes(s)) {
+            self.signs += 1;
+            ensure!(self.signs < SIGNS_IN_ALL, "a path is too long");
             left = Expr::Two(sign, left.into(), self.two(level + 1)?.into());
         }
         Ok(left)
@@ -759,5 +766,13 @@ mod tests {
             assert!(read(wrong).is_err(), "{wrong}");
         }
         assert!(read(&"(".repeat(9999)).is_err() && read(&"-".repeat(9999)).is_err());
+        assert!(read(&("a|".repeat(9000) + "a")).is_err());
+        // The deepest one that is taken, where visitors are served.
+        let deep = || {
+            let dom = dom::parse("<a>1</a>");
+            let path = format!("{}1{}{}", "(".repeat(22), "+1".repeat(298), ")".repeat(22));
+            assert_eq!(Page::new(&dom).line(&read(&path).unwrap(), (0, 0)).unwrap(), "299");
+        };
+        std::thread::Builder::new().stack_size(1 << 20).spawn(deep).unwrap().join().unwrap();
     }
 }

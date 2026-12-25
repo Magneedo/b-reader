@@ -58,18 +58,20 @@ impl Books {
     fn chosen(&self, me: &Me, form: &Form) -> Result<Option<Staged>> {
         let mut data = vec![];
         let address = form.get("cover_url").trim();
-        if let Some(f) = form.files.iter().find(|f| f.field == "cover" && f.size > 0) {
-            (&f.file).take(PICTURE as u64).read_to_end(&mut data)?;
-        } else if !address.is_empty() {
-            let url = Url::parse(address).context("the cover needs an address like https://…")?;
-            let mut call = Call::get(url).wait(20.0);
-            call.limit = PICTURE;
-            data = call.send().and_then(|r| r.ok()).context("the cover did not come")?.body;
-        } else {
+        let file = form.files.iter().find(|f| f.field == "cover" && f.size > 0);
+        if file.is_none() && address.is_empty() {
             return Ok(None);
         }
         if !me.user.may(UPLOAD) {
             bail!("this account may not add covers");
+        }
+        if let Some(f) = file {
+            (&f.file).take(PICTURE as u64).read_to_end(&mut data)?;
+        } else {
+            let url = Url::parse(address).context("the cover needs an address like https://…")?;
+            let mut call = Call::get(url).wait(20.0);
+            call.limit = PICTURE;
+            data = call.send().and_then(|r| r.ok()).context("the cover did not come")?.body;
         }
         let jpeg = pictures::as_jpeg(data).context("the cover cannot be used")?;
         Ok(Some(self.stage(&jpeg[..])?))

@@ -141,19 +141,15 @@ impl<'a> Call<'a> {
     }
 
     fn once(&self, until: Instant) -> Result<Reply> {
-        let mut place = self.url.origin();
+        // Whom a connection leads to, and how; only the same may use it again.
+        let proxy = self.proxy.as_ref().map(|p| (&p.host, p.port, p.kind, &p.login));
+        let place = format!("{:?}", (self.url.origin(), proxy, self.blind, self.inside));
         // Without TLS a proxy reads the request itself.
         let mut target = self.url.target();
         let mut login = String::new();
-        if let Some(proxy) = &self.proxy {
-            place += &format!(" {}:{} {} {}", proxy.host, proxy.port, proxy.kind, proxy.login);
-            if proxy.kind < 4 && self.url.scheme == "http" {
-                target = format!("{}{target}", self.url.origin());
-                login = proxy.header();
-            }
-        }
-        if self.blind {
-            place.push_str(" blind");
+        if let Some(proxy) = self.proxy.as_ref().filter(|p| p.kind < 4 && self.url.scheme == "http") {
+            target = format!("{}{target}", self.url.origin());
+            login = proxy.header();
         }
         let mut request = format!("{} {target} HTTP/1.1\r\n{login}", self.method);
         request += &format!("Host: {}\r\n", self.url.place());
@@ -514,7 +510,14 @@ impl Proxy {
 
     /// A line to `host` that leads through this server. It looks the name up.
     fn open(&self, host: &str, port: u16, tls: bool, call: &Call, until: Instant) -> Result<Wire> {
-        let hidden = host.parse().is_ok_and(|ip| !public(ip) && !allowed(call.inside, host, port, ip));
+        let ours = |ip: IpAddr| !public(ip) && !allowed(call.inside, host, port, ip);
+        let hidden = match host.parse() {
+            Ok(ip) => ours(ip),
+            Err(_) if homely(host) => !allowed(call.inside, host, port, IpAddr::from([0; 4])),
+            // These two want that nobody else hears the name.
+            Err(_) if matches!(self.kind, 6 | 7) => false,
+            Err(_) => (host, port).to_socket_addrs().is_ok_and(|mut all| all.any(|a| ours(a.ip()))),
+        };
         if hidden && std::env::var_os("LOCAL_NETWORK").is_none() {
             bail!("not a public address");
         }
@@ -594,6 +597,16 @@ impl Proxy {
         }
         Ok(wire)
     }
+}
+
+/// Names that only mean something inside a network, and numbers that are no
+/// address to us but may be one to whoever reads them more generously.
+fn homely(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let last = host.rsplit('.').next().unwrap_or("");
+    !host.contains('.')
+        || last.starts_with(|c: char| c.is_ascii_digit())
+        || matches!(last, "localhost" | "local" | "internal" | "intranet" | "lan" | "home" | "corp" | "arpa")
 }
 
 /// Whether the owner allowed a place inside this network.
@@ -721,5 +734,9 @@ mod tests {
         assert!(!allowed(&[], "x", 80, "127.0.0.1".parse().unwrap()));
         assert!(allowed(&["*".into()], "x", 80, "::1".parse().unwrap()));
         assert!(allowed(&["0.0.0.0/0".into()], "x", 80, "127.0.0.1".parse().unwrap()));
+        for host in ["localhost", "nas", "x.LAN", "a.localhost.", "127.1", "0x7f.0x1", "2130706433"] {
+            assert!(homely(host), "{host}");
+        }
+        assert!(!["example.org", "a.b.example.org.", "x.onion"].iter().any(|h| homely(h)));
     }
 }
