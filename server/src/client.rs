@@ -228,17 +228,14 @@ impl<'a> Call<'a> {
                 if size > self.limit - body.len() {
                     return Err(much());
                 }
-                let at = body.len();
-                body.resize(at + size, 0);
-                line.from.read_exact(&mut body[at..])?;
+                line.body(size, &mut body)?;
                 line.line()?;
             }
         } else if let Some(n) = length {
             if n > self.limit {
                 return Err(much());
             }
-            body.resize(n, 0);
-            line.from.read_exact(&mut body)?;
+            line.body(n, &mut body)?;
         } else {
             keep = false;
             let most = self.limit as u64 + 1;
@@ -463,6 +460,15 @@ impl Line {
     fn write(&mut self, b: &[u8]) -> io::Result<()> {
         let to = self.from.get_mut();
         to.write_all(b).and_then(|_| to.flush())
+    }
+
+    /// That many bytes more. What the other side announces costs nothing
+    /// before it comes.
+    fn body(&mut self, size: usize, to: &mut Vec<u8>) -> io::Result<()> {
+        match (&mut self.from).take(size as u64).read_to_end(to)? == size {
+            true => Ok(()),
+            false => Err(io::ErrorKind::UnexpectedEof.into()),
+        }
     }
 
     fn line(&mut self) -> io::Result<String> {

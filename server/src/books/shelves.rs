@@ -188,7 +188,7 @@ impl Books {
         let mut wrong = String::new();
         let mut book = req.arg("book").unwrap_or_default();
         if req.is_post() {
-            let form = req.form(4 << 20, &self.cache)?;
+            let form = req.form(4 << 20, None)?;
             shelf.name = form.get("title").trim().to_string();
             let public = form.has("is_public");
             if public && !me.user.may(people::PUBLIC_SHELVES) {

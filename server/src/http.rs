@@ -20,6 +20,9 @@ use crate::{html, time, util};
 
 const HEAD_LIMIT: u64 = 64 << 10;
 const CONNECTIONS: usize = 256;
+/// What one form may hold: files, and bytes of everything that is none.
+const FILES: usize = 100;
+const FIELDS: usize = 8 << 20;
 /// How long a kept-alive connection may stay silent.
 const SILENCE: Duration = Duration::from_secs(75);
 
@@ -163,11 +166,25 @@ impl<'c> Req<'c> {
             }
             let text = String::from_utf8_lossy(&line);
             let (name, value) = text.split_once(':').ok_or_else(|| bad("no header name"))?;
+            if name.contains(|c: char| c.is_whitespace()) {
+                return Err(bad("odd header name"));
+            }
             head.push((name.to_ascii_lowercase(), value.trim().to_string()));
         }
-        let chunked = find(&head, "transfer-encoding").is_some_and(|t| t.contains("chunked"));
-        let length = find(&head, "content-length").map(str::parse::<u64>);
-        let left = length.unwrap_or(Ok(0)).map_err(|_| bad("odd length"))?;
+        // Two answers to where the body ends could hide a second request.
+        let mut ends = head.iter().filter(|h| matches!(&*h.0, "transfer-encoding" | "content-length"));
+        let (chunked, left) = match (ends.next(), ends.next()) {
+            (None, _) => (false, 0),
+            (Some((name, how)), None)
+                if name == "transfer-encoding" && how.eq_ignore_ascii_case("chunked") =>
+            {
+                (true, 0)
+            }
+            (Some((name, n)), None) if name == "content-length" && n.bytes().all(|b| b.is_ascii_digit()) => {
+                (false, n.parse().map_err(|_| bad("odd length"))?)
+            }
+            _ => return Err(bad("odd length")),
+        };
         if find(&head, "expect").is_some() {
             from.get_ref().write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }
@@ -177,7 +194,7 @@ impl<'c> Req<'c> {
             raw: path.to_string(),
             query: query.to_string(),
             head,
-            body: Body { from, left: if chunked { 0 } else { left }, chunked },
+            body: Body { from, left, chunked },
         }))
     }
 
@@ -242,7 +259,8 @@ impl<'c> Req<'c> {
         if self.body.left > limit {
             bail!(Status(413));
         }
-        let mut out = Vec::with_capacity(self.body.left as usize);
+        // What a visitor announces costs nothing before it comes.
+        let mut out = Vec::with_capacity(self.body.left.min(64 << 10) as usize);
         (&mut self.body).take(limit + 1).read_to_end(&mut out)?;
         if out.len() as u64 > limit {
             bail!(Status(413));
@@ -260,15 +278,24 @@ impl<'c> Req<'c> {
     }
 
     /// Fields and files of a submitted form. Files go to nameless temporary
-    /// files in `dir`; `limit` is for everything together.
-    pub fn form(&mut self, limit: u64, dir: &Path) -> Result<Form> {
+    /// files in `dir`, and without one none are taken; `limit` is for everything
+    /// together.
+    pub fn form(&mut self, limit: u64, dir: Option<&Path>) -> Result<Form> {
         let kind = self.header("content-type").unwrap_or("").to_string();
         let Some(mark) = util::param(&kind, "boundary") else {
-            let body = self.body(limit.min(8 << 20))?;
+            let body = self.body(limit.min(FIELDS as u64))?;
+            // Each costs more than the letters it has.
+            if body.iter().filter(|b| **b == b'&').count() > FIELDS / 100 {
+                bail!(Status(413));
+            }
             return Ok(Form { fields: util::pairs(&String::from_utf8_lossy(&body)), files: vec![] });
         };
         if self.body.left > limit {
             bail!(Status(413));
+        }
+        // No browser's is longer than the standard allows (RFC 2046).
+        if mark.is_empty() || mark.len() > 70 {
+            bail!(Status(400));
         }
         let mark = format!("\r\n--{mark}");
         let body = (&mut self.body).take(limit);
@@ -280,6 +307,7 @@ impl<'c> Req<'c> {
             mark: mark.as_bytes(),
         };
         let mut form = Form::default();
+        let (mut files, mut room) = (0, FIELDS);
         from.part(&mut io::sink())?;
         while from.another()? {
             let (mut field, mut name, mut mime) = (String::new(), None, String::new());
@@ -296,6 +324,11 @@ impl<'c> Req<'c> {
                 }
             }
             if let Some(name) = name {
+                let dir = dir.ok_or(Status(400))?;
+                files += 1;
+                if files > FILES {
+                    bail!(Status(413));
+                }
                 let mut file = temporary(dir)?;
                 let size = from.part(&mut file)?;
                 file.seek(SeekFrom::Start(0))?;
@@ -303,10 +336,14 @@ impl<'c> Req<'c> {
                     form.files.push(Upload { field, name, mime, size, file });
                 }
             } else {
-                let mut value = Short(vec![]);
-                from.part(&mut value).map_err(|_| Status(413))?;
-                let value = value.0;
-                let value = String::from_utf8_lossy(&value).into_owned();
+                // An empty one costs something too.
+                room = room.checked_sub(100 + field.len()).ok_or(Status(413))?;
+                let mut value = Short(vec![], &mut room);
+                from.part(&mut value).map_err(|e| match e.kind() {
+                    io::ErrorKind::FileTooLarge => Status(413).into(),
+                    _ => anyhow::Error::from(e),
+                })?;
+                let value = String::from_utf8_lossy(&value.0).into_owned();
                 form.fields.push((field, value));
             }
         }
@@ -326,9 +363,13 @@ impl Read for Body<'_> {
             self.left = size.ok_or(io::ErrorKind::InvalidData)?;
             if self.left == 0 {
                 self.chunked = false;
-                while line.trim() != "" {
+                let mut rest = self.from.take(8192);
+                while line != "\r\n" {
                     line.clear();
-                    self.from.take(8192).read_line(&mut line)?;
+                    rest.read_line(&mut line)?;
+                    if !line.ends_with("\r\n") {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
                 }
             }
         }
@@ -353,13 +394,11 @@ impl Read for Body<'_> {
 }
 
 /// A form's field. Only files may be long, because only they go to the disk.
-struct Short(Vec<u8>);
+struct Short<'a>(Vec<u8>, &'a mut usize);
 
-impl Write for Short {
+impl Write for Short<'_> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        if self.0.len() + b.len() > 8 << 20 {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
+        *self.1 = self.1.checked_sub(b.len()).ok_or(io::ErrorKind::FileTooLarge)?;
         self.0.write(b)
     }
 
@@ -579,12 +618,12 @@ impl Res {
         let mut res = Res {
             status: 200,
             head: vec![
-                ("Content-Type".into(), mime.into()),
                 ("Accept-Ranges".into(), "bytes".into()),
                 ("Last-Modified".into(), time::http(changed.as_secs() as i64).into()),
             ],
             body: Out::File(file, 0, len),
-        };
+        }
+        .with("Content-Type", mime);
         let fresh = req.header("if-range").is_none_or(|r| r.trim_matches('"') == tag);
         if let Some(range) = req.header("range").filter(|_| fresh) {
             match util::range(range, len) {
@@ -856,7 +895,7 @@ mod tests {
         fn serve(&self, req: &mut Req) -> Result<Res> {
             let mut said = format!("[{} {}", req.method, req.path);
             if req.path == "/form" {
-                let form = req.form(1 << 20, &std::env::temp_dir())?;
+                let form = req.form(1 << 20, Some(&std::env::temp_dir()))?;
                 form.fields.iter().for_each(|f| said += &format!(" {}={}", f.0, f.1));
                 for mut file in form.files {
                     said += &format!(" {}:{}:{}=", file.field, file.name, file.mime);
@@ -895,7 +934,16 @@ mod tests {
         assert_eq!(post("/a%20b?c", "Content-Length: 4", "GET "), "POST /a b GET |GET /next ");
         assert_eq!(post("/deaf", "Content-Length: 4", "GET "), "POST /deaf|GET /next ");
         assert_eq!(post("/", "Content-Length: 99", ""), "413");
-        assert_eq!(post("/", "Content-Length: x", ""), "");
+        for odd in [
+            "Content-Length: x",
+            "Content-Length: +4",
+            "Content-Length: 4\r\nContent-Length: 4",
+            "Content-Length: 4\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: gzip, chunked",
+            "Content-Length : 4",
+        ] {
+            assert_eq!(post("/", odd, "GET "), "", "{odd}");
+        }
         let chunked = "Transfer-Encoding: chunked";
         let body = "3;a=b\r\nabc\r\nA\r\n0123456789\r\n0\r\nx: y\r\n\r\n";
         assert_eq!(post("/", chunked, body), "POST / abc0123456789|GET /next ");
@@ -906,6 +954,9 @@ mod tests {
             "3\r\nabcd\r\n0\r\n\r\n",
             "\r\n\r\n",
             "-1\r\n\r\n",
+            "0\r\nx: y\n\r\n",
+            "0\r\n \r\n",
+            &format!("0\r\n{}\r\n", "x: y\r\n".repeat(2000)),
         ] {
             assert!(!post("/", chunked, odd).contains("next"), "{odd:?}");
             assert!(!post("/deaf", chunked, odd).contains("next"), "{odd:?}");
@@ -930,6 +981,10 @@ mod tests {
             "POST /form a=1\r\n-- f:n.txt:text/plain=--x"
         );
         assert_eq!(post("multipart/form-data; boundary=x", &text[..text.len() - 8]), "500");
+        assert_eq!(post(&format!("multipart/form-data; boundary={}", "x".repeat(71)), text), "400");
+        let part = |what: &str| format!("--x\r\nContent-Disposition: form-data; name=a{what}\r\n\r\n\r\n");
+        assert_eq!(post("multipart/form-data; boundary=x", &part("; filename=b").repeat(FILES + 1)), "413");
+        assert_eq!(post("application/x-www-form-urlencoded", &"&".repeat(FIELDS / 100 + 1)), "413");
     }
 
     #[test]

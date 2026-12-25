@@ -104,7 +104,7 @@ fn answer(app: &Rss, req: &mut Req) -> Result<Res> {
     }
     let args = Args(req.args());
     if parts[0] == "accounts" {
-        let ask = Ask { args, form: form(app, req, 64 << 10)? };
+        let ask = Ask { args, form: form(req, 64 << 10)? };
         return match (parts[1], ask.any("Email"), ask.any("Passwd")) {
             ("ClientLogin", Some(name), Some(word)) => login(app, req, name, word),
             _ => bail!(Status(400)),
@@ -120,7 +120,7 @@ fn answer(app: &Rss, req: &mut Req) -> Result<Res> {
         let list = req.body(16 << 20)?;
         return import(app, &user, &list);
     }
-    let ask = Ask { args, form: form(app, req, 8 << 20)? };
+    let ask = Ask { args, form: form(req, 8 << 20)? };
     let wants_json = ask.args.find("output") == Some("json");
     match what {
         ("stream", "contents") => {
@@ -186,8 +186,8 @@ fn answer(app: &Rss, req: &mut Req) -> Result<Res> {
     }
 }
 
-fn form(app: &Rss, req: &mut Req, limit: u64) -> Result<Args> {
-    Ok(Args(if req.is_post() { req.form(limit, &app.data)?.fields } else { vec![] }))
+fn form(req: &mut Req, limit: u64) -> Result<Args> {
+    Ok(Args(if req.is_post() { req.form(limit, None)?.fields } else { vec![] }))
 }
 
 // ----------------------------------------------------------------- sign-in

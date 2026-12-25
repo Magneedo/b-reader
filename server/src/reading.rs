@@ -113,7 +113,7 @@ fn choice(out: &mut String, words: &str, name: &str, now: &str, all: &[(&str, &s
 
 /// `POST /reading`: some of the settings; the others stay.
 pub fn save(req: &mut Req, me: &Me) -> Result<Res> {
-    let form = req.form(16 << 10, &std::env::temp_dir())?;
+    let form = req.form(16 << 10, None)?;
     let mut all = me.look("reading");
     if !all.is_object() {
         all = json!({});

@@ -145,7 +145,7 @@ fn begin(req: &Req, me: &Me) -> Result<Res> {
 }
 
 pub fn form(req: &mut Req) -> Result<Form> {
-    req.form(MOST, &std::env::temp_dir())
+    req.form(MOST, None)
 }
 
 /// Text that is stored escaped, as text for a page.

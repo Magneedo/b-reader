@@ -23,7 +23,7 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
     match path.as_slice() {
         [] => own(req, me),
         ["devices", "new"] if post => {
-            let form = req.form(MOST, &std::env::temp_dir())?;
+            let form = req.form(MOST, None)?;
             let label = Some(form.get("label").trim()).filter(|l| !l.is_empty()).unwrap_or("App");
             let token = app.accounts.new_device(me, label)?;
             let body = format!(
@@ -80,7 +80,7 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
         ["library"] => {
             admin()?;
             if post {
-                app.books.set_rules(&req.form(MOST, &std::env::temp_dir())?)?;
+                app.books.set_rules(&req.form(MOST, None)?)?;
                 return Ok(said("/settings/library", "Saved."));
             }
             let body = title("Library", "/settings#server") + &app.books.rules_form()?;
@@ -121,7 +121,7 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
     let may = |u: &Option<User>| u.as_ref().is_none_or(|u| u.may(PASSWORD) || u.may(ADMIN));
     let mut trouble = String::new();
     if req.is_post() {
-        let form = req.form(MOST, &std::env::temp_dir())?;
+        let form = req.form(MOST, None)?;
         trouble = keep(req, me, &mut user, &form)?;
         if trouble.is_empty() {
             return Ok(said("/settings", "Saved."));
@@ -306,7 +306,7 @@ fn new_account(req: &mut Req, me: &Me) -> Result<Res> {
     let app = server();
     let (mut name, mut mail, mut trouble) = (String::new(), String::new(), String::new());
     if req.is_post() {
-        let form = req.form(MOST, &std::env::temp_dir())?;
+        let form = req.form(MOST, None)?;
         (name, mail) = (form.get("name").trim().to_string(), form.get("email").trim().to_string());
         match app.settle(&name, &mail, form.get("password"), form.has("admin"))? {
             Ok(new) => return Ok(said(format!("/settings/accounts/{}", new.id), "The account is ready.")),
@@ -336,7 +336,7 @@ fn account(req: &mut Req, me: &Me, id: i64) -> Result<Res> {
     let mut user = it.books.map_or(Ok(None), |id| app.books.user(Some(id)))?;
     let mut trouble = String::new();
     if req.is_post() {
-        let form = req.form(MOST, &std::env::temp_dir())?;
+        let form = req.form(MOST, None)?;
         let (name, new) = (form.get("name").trim().to_string(), form.get("password"));
         let others = app.accounts.all()?.iter().any(|a| a.id != id && a.admin);
         let admin = if user.is_some() { form.has("admin_role") } else { form.has("admin") };
@@ -407,7 +407,7 @@ fn guest(req: &mut Req, me: &Me) -> Result<Res> {
     let mut user = app.books.guest()?.ok_or(Status(404))?;
     let mut trouble = String::new();
     if req.is_post() {
-        let form = req.form(MOST, &std::env::temp_dir())?;
+        let form = req.form(MOST, None)?;
         match app.books.take(&mut user, &form, false)? {
             Some(why) => trouble = why,
             None => return Ok(said("/settings/accounts/guest", "Saved.")),
@@ -424,7 +424,7 @@ fn guest(req: &mut Req, me: &Me) -> Result<Res> {
 
 fn join(req: &mut Req, id: i64) -> Result<Res> {
     let app = server();
-    let form = req.form(MOST, &std::env::temp_dir())?;
+    let form = req.form(MOST, None)?;
     let get = |id: i64| -> Result<Me> { Ok(app.accounts.get(id)?.ok_or(Status(404))?) };
     let (to, from) = (get(id)?, get(form.get("from").parse().map_err(|_| Status(400))?)?);
     app.accounts.join(&to, &from)?;

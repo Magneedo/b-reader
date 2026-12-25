@@ -1,5 +1,8 @@
 //! Dates: seconds since 1970 in, written forms out, and the other way round.
 
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -203,8 +206,8 @@ fn offset(zone: &str) -> i64 {
             return hours * 3600;
         }
     };
-    let digits: String = zone.chars().filter(char::is_ascii_digit).collect();
-    let n: i64 = digits.parse().unwrap_or(0);
+    let digits: String = zone.chars().filter(char::is_ascii_digit).take(5).collect();
+    let n: i64 = digits.parse().ok().filter(|_| digits.len() < 5).unwrap_or(0);
     let (h, m) = if digits.len() > 2 { (n / 100, n % 100) } else { (n, 0) };
     sign * (h * 3600 + m * 60)
 }
@@ -228,10 +231,18 @@ struct Rule {
 type Turn = (u32, u32, u32, i64);
 
 impl Zone {
+    /// A zone by its name, which may come from anybody.
     pub fn load(name: &str) -> Option<Zone> {
-        let odd = name.starts_with('/') || name.contains("..");
-        let data = std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok();
-        data.filter(|_| !odd).and_then(|d| Zone::read(&d))
+        let known = |c: char| c.is_ascii_alphanumeric() || "_+-/".contains(c);
+        if name.starts_with('/') || !name.chars().all(known) {
+            return None;
+        }
+        let file = File::open(Path::new("/usr/share/zoneinfo").join(name)).ok()?;
+        let mut data = vec![];
+        if file.metadata().ok()?.is_file() {
+            file.take(64 << 10).read_to_end(&mut data).ok()?;
+        }
+        Zone::read(&data)
     }
 
     fn read(d: &[u8]) -> Option<Zone> {
@@ -311,7 +322,11 @@ impl Rule {
             let sign = if text.starts_with('-') { -1 } else { 1 };
             let parts = text.trim_start_matches(['+', '-']).split(':');
             let units = parts.zip([3600, 60, 1]);
-            sign * units.map(|(n, u)| n.parse::<i64>().unwrap_or(0) * u).sum::<i64>()
+            sign * units.map(|(n, u)| n.parse::<i32>().unwrap_or(0) as i64 * u).sum::<i64>()
+        }
+        /// Seconds east of UTC; no place is more than a day ahead or behind.
+        fn east(s: &mut &str) -> Option<i32> {
+            i32::try_from(-clock(s)).ok().filter(|o| (-86_400..=86_400).contains(o))
         }
         fn turn(text: &str) -> Option<Turn> {
             let (date, mut time) = text.split_once('/').unwrap_or((text, "2"));
@@ -321,12 +336,12 @@ impl Rule {
         }
         let mut s = text;
         let usual = name(&mut s).to_string();
-        let offset = -clock(&mut s) as i32;
+        let offset = east(&mut s)?;
         let summer = (!s.is_empty()).then(|| {
             let summer = name(&mut s).to_string();
             let ahead = match s.starts_with(',') {
                 true => offset + 3600,
-                false => -clock(&mut s) as i32,
+                false => east(&mut s)?,
             };
             let mut turns = s.trim_start_matches(',').split(',').map(turn);
             Some((ahead, summer, turns.next()??, turns.next()??))
@@ -374,6 +389,8 @@ mod tests {
             assert_eq!(parse(&http(at)), Some(at));
             assert_eq!(parse(&mail(at, -34_200)), Some(at));
         }
+        let endless = "Sun, 06 Nov 1994 08:49:37 +999999999999999999";
+        assert_eq!(parse(endless), Some(784_111_777));
         for text in [
             "1994-11-06T08:49:37Z",
             "1994-11-06 08:49:37",
@@ -403,6 +420,11 @@ mod tests {
         assert_eq!(zone.start(2026, 7, 1), 1_782_878_400);
         let kolkata = Rule::read("<+0530>-5:30").unwrap();
         assert_eq!(kolkata.at(0), (19_800, "+0530"));
-        assert!(Zone::load("../../../etc/passwd").is_none());
+        for odd in ["", "America", "../../../etc/passwd", "../../../../dev/zero", "/etc/localtime"] {
+            assert!(Zone::load(odd).is_none(), "{odd}");
+        }
+        assert!(Rule::read("A596523:14:8").is_none());
+        // A summer no place has is none.
+        assert_eq!(Rule::read("A5B-596523:14:8,M3.1.0,M11.1.0").unwrap().at(1_782_000_000).0, -18_000);
     }
 }

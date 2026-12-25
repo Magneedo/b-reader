@@ -39,7 +39,7 @@ fn answer(app: &Rss, req: &mut Req) -> Result<String> {
     if !app.system()?.get("api_enabled").yes() {
         bail!(Status(503));
     }
-    let form = Args(if req.is_post() { req.form(1 << 20, &app.data)?.fields } else { vec![] });
+    let form = Args(if req.is_post() { req.form(1 << 20, None)?.fields } else { vec![] });
     let args = Args(req.args());
     let get = |name: &str| form.find(name).or_else(|| args.find(name));
     if get("refresh").is_some() {

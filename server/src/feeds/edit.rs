@@ -1115,7 +1115,7 @@ fn export(here: &Here, what: &str) -> Result<Res> {
 
 /// A list of feeds, articles as JSON, or an archive with both.
 fn import(here: &Here, req: &mut Req) -> Result<Res> {
-    let form = req.form(FILE, &here.app.data)?;
+    let form = req.form(FILE, Some(&here.app.data))?;
     let (mut feeds, mut news, mut known) = (0, 0, false);
     let mut take = |name: &str, data: Vec<u8>| -> Result<()> {
         let text = String::from_utf8_lossy(&data);

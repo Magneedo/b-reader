@@ -21,7 +21,7 @@ impl Books {
         if me.user.guest() {
             bail!(Status(403));
         }
-        let form = req.form(4 << 20, &self.cache)?;
+        let form = req.form(4 << 20, None)?;
         let own = ["do", "book", "all", "tags", "sure"];
         let look = Look(
             form.fields.iter().filter(|f| !own.contains(&f.0.as_str()) && !f.1.is_empty()).cloned().collect(),

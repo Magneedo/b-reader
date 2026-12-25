@@ -26,7 +26,7 @@ impl Books {
         let mut shown = fields(&b, &columns);
         let mut wrong = String::new();
         if req.is_post() {
-            let form = req.form(64 << 20, &self.cache)?;
+            let form = req.form(64 << 20, Some(&self.cache))?;
             match self.save(me, &b, &columns, &shown, &form) {
                 Ok(()) => return Ok(said(format!("/library/book/{id}"), "Saved.")),
                 Err(e) => wrong = format!("!Not saved: {e:#}."),
@@ -233,7 +233,7 @@ impl Books {
             );
             return Ok(page(me, "Add files", &body));
         }
-        let form = req.form(LARGEST, &self.cache)?;
+        let form = req.form(LARGEST, Some(&self.cache))?;
         let files: Vec<&Upload> = form.files.iter().filter(|f| !f.name.is_empty()).collect();
         let (mut done, mut wrong) = (vec![], vec![]);
         for f in &files {
@@ -277,7 +277,7 @@ impl Books {
         me.need(EDIT)?;
         let (b, columns) = self.details(me, id)?;
         if req.is_post() {
-            let form = req.form(1 << 20, &self.cache)?;
+            let form = req.form(1 << 20, None)?;
             let mut shown = fields(&b, &columns);
             shown.push(("cover_url".into(), String::new()));
             for (name, value) in &mut shown {
