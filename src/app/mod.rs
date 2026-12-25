@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 
 use crate::jobs::{self, Kind};
+use crate::net::Refused;
 use crate::ui::*;
 use crate::{db, sync};
 pub use pictures::Pictures;
@@ -137,6 +138,8 @@ struct Syncing {
     wanted: Option<f64>,
     busy: bool,
     error: Option<String>,
+    /// The server does not know this device any more.
+    refused: bool,
 }
 
 /// Seconds between syncs when nothing happens here.
@@ -197,13 +200,19 @@ impl App {
                 app.sync.busy = false;
                 match result {
                     Ok(changed) => {
-                        app.sync.error = None;
+                        (app.sync.error, app.sync.refused) = (None, false);
                         if !changed.is_empty() {
                             app.refresh_reader(&changed);
                             app.library.load();
                         }
                     }
-                    Err(e) => app.sync.error = Some(e.to_string()),
+                    Err(e) => {
+                        let refused = matches!(e.downcast_ref(), Some(Refused(401 | 403)));
+                        if refused && !app.sync.refused {
+                            app.settings.sign_in_again();
+                        }
+                        (app.sync.error, app.sync.refused) = (Some(e.to_string()), refused);
+                    }
                 }
             });
         }

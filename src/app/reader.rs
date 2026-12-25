@@ -152,7 +152,8 @@ impl Common {
     /// Keeps a place in a book.
     pub fn save(&mut self, place: Value, progress: f32) {
         self.save_at = None;
-        if !self.touched {
+        // From here on another device may have the last word.
+        if !std::mem::take(&mut self.touched) {
             return;
         }
         let Some(id) = self.doc.strip_prefix('b').and_then(|id| id.parse().ok()) else {
@@ -858,7 +859,7 @@ impl App {
         let Reader { common, view } = &mut reader;
         if changed.contains(&common.doc) {
             match view {
-                View::Flow(flow) => flow.settle(common),
+                View::Flow(flow) => flow.settle(&common.doc),
                 View::Pages(_) => common.marks = core::marks(Some(&common.doc)).unwrap_or_default(),
             }
             let id = common.doc.strip_prefix('b').and_then(|id| id.parse().ok());

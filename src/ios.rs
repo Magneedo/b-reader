@@ -276,13 +276,14 @@ unsafe extern "C" fn br_open(paths: *const c_char) {
 extern "C" fn br_close() {
     shell(Shell::close);
     jobs::finish();
-    db::tidy();
 }
 
-/// Sends the last changes, for some seconds at most; not for the main thread.
+/// Sends the last changes, for some seconds at most, and tidies up; not for the
+/// main thread.
 #[unsafe(no_mangle)]
 extern "C" fn br_send() {
     sync::last();
+    db::tidy();
 }
 
 #[unsafe(no_mangle)]

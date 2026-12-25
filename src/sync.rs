@@ -7,9 +7,8 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Transaction, params};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::db::{self, db, view};
@@ -36,29 +35,34 @@ pub fn account() -> Option<(String, String)> {
     Some((db::setting("sync_user")?, db::setting("sync_url")?))
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Answer {
-    now: i64,
-    more: bool,
-    again: bool,
-    changes: Vec<Change>,
-}
-
-#[derive(Deserialize)]
 struct Change {
     doc: String,
     kind: String,
-    #[serde(default)]
     id: String,
     at: i64,
     value: Value,
 }
 
+impl Change {
+    fn read(one: &Value) -> Option<Change> {
+        let text = |name: &str| one[name].as_str().unwrap_or_default().to_string();
+        Some(Change {
+            doc: text("doc"),
+            kind: text("kind"),
+            id: text("id"),
+            at: one["at"].as_i64()?,
+            value: one["value"].clone(),
+        })
+    }
+}
+
 fn post(url: &str, token: &str, body: Value) -> Result<Vec<u8>> {
     let request = Request {
         url,
-        headers: &[("Authorization", &format!("Bearer {token}"))],
+        headers: &[
+            ("Authorization", &format!("Bearer {token}")),
+            ("Content-Type", "application/json"),
+        ],
         form: Some(body.to_string()),
         limit: 64 << 20,
         // A password or token must not follow to another server.
@@ -79,6 +83,9 @@ pub fn sign_in(address: &str, name: &str, password: &str) -> Result<String> {
         false => format!("https://{address}"),
     };
     let (https, host, port) = address::origin(&address).context("this is no web address")?;
+    if !https && !address::is_near(&host) {
+        bail!("without https:// anybody on the way could read the password");
+    }
     let base = match (https, port) {
         (true, 443) => format!("https://{host}"),
         (false, 80) => format!("http://{host}"),
@@ -99,33 +106,50 @@ pub fn sign_in(address: &str, name: &str, password: &str) -> Result<String> {
     let token = answer["token"]
         .as_str()
         .context("there is no B-Reader Server at this address")?;
-    {
-        let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-        let same = account().is_some_and(|a| a.0.eq_ignore_ascii_case(name) && a.1 == base);
-        if !same {
-            forget()?;
-        }
-        // Before the triggers count: this can put marks of other feeds aside.
-        match feeds::login_with(&base, name, token) {
-            Ok(()) => {}
-            // An account can be for books only.
-            Err(e) if matches!(e.downcast_ref(), Some(Refused(401 | 403))) => {}
-            Err(e) => return Err(e),
-        }
-        let mut db = db();
-        let tx = db.transaction()?;
-        for (key, value) in [
-            ("sync_url", &*base),
-            ("sync_user", name),
-            ("sync_token", token),
-        ] {
-            let sql = "INSERT OR REPLACE INTO settings VALUES (?, ?)";
-            tx.execute(sql, [key, value])?;
-        }
-        if !same {
-            // What this device knows already, as old as it is.
-            tx.execute_batch(
-                "INSERT OR IGNORE INTO sync SELECT 'b' || id, 'place', '', max(opened, added) * 1000, 1
+    if let Err(e) = keep(&base, name, token, answer["feeds"].as_str()) {
+        let _ = post(&format!("{base}/sync/sign-out"), token, json!({}));
+        return Err(e);
+    }
+    if answer["books"] != true {
+        return Ok("Signed in".into());
+    }
+    let books = opds::save_and_sync(&[
+        ("opds_url", format!("{base}/opds")),
+        ("opds_user", name.to_string()),
+        ("opds_password", token.to_string()),
+    ]);
+    Ok(match books {
+        Ok(books) => format!("Signed in. {books} books on the server"),
+        Err(e) => format!("Signed in, but the list of books did not come: {e}"),
+    })
+}
+
+/// Makes the account this device's own. Until that is sure, nothing here
+/// changes. `feeds`: what the account is called there, if it has any.
+fn keep(base: &str, name: &str, token: &str, feeds: Option<&str>) -> Result<()> {
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let same = account().is_some_and(|a| a.0.eq_ignore_ascii_case(name) && a.1 == base);
+    if let Some(feeds) = feeds {
+        // This can put marks of other feeds aside.
+        feeds::login_with(base, feeds, token)?;
+    }
+    if !same {
+        forget()?;
+    }
+    let mut db = db();
+    let tx = db.transaction()?;
+    for (key, value) in [
+        ("sync_url", base),
+        ("sync_user", name),
+        ("sync_token", token),
+    ] {
+        let sql = "INSERT OR REPLACE INTO settings VALUES (?, ?)";
+        tx.execute(sql, [key, value])?;
+    }
+    if !same {
+        // What this device knows already, as old as it is.
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO sync SELECT 'b' || id, 'place', '', max(opened, added) * 1000, 1
                     FROM books WHERE position IS NOT NULL;
                  INSERT OR IGNORE INTO sync SELECT 'b' || id, 'opened', '', opened * 1000, 1 FROM books WHERE opened > 0;
                  INSERT OR IGNORE INTO sync SELECT 'b' || id, 'finished', '', max(opened, added) * 1000, 1
@@ -133,17 +157,9 @@ pub fn sign_in(address: &str, name: &str, password: &str) -> Result<String> {
                  INSERT OR IGNORE INTO sync SELECT 'b' || id, 'favorite', '', max(opened, added) * 1000, 1
                     FROM books WHERE favorite;
                  INSERT OR IGNORE INTO sync SELECT doc, 'mark', uid, created * 1000, 1 FROM marks;",
-            )?;
-        }
-        tx.commit()?;
+        )?;
     }
-    let books = opds::save_and_sync(&[
-        ("opds_url", format!("{base}/opds")),
-        ("opds_user", name.to_string()),
-        ("opds_password", token.to_string()),
-    ])?;
-    run()?;
-    Ok(format!("Signed in. {books} books on the server"))
+    Ok(tx.commit()?)
 }
 
 /// Signs out everywhere. Books, marks and places stay on this device.
@@ -195,17 +211,13 @@ pub fn run() -> Result<Vec<String>> {
     loop {
         let since = db::setting("sync_since").and_then(|s| s.parse().ok());
         let since: i64 = since.unwrap_or(0);
-        let (sent, changes) = waiting()?;
+        let (sent, changes, rest) = waiting()?;
         let body = json!({"since": since, "clock": clock(), "changes": changes});
-        let answer = post(&format!("{url}/sync"), &token, body).map_err(|e| {
-            match e.downcast_ref::<Refused>() {
-                Some(Refused(401 | 403)) => {
-                    anyhow::anyhow!("the server refused the sign-in; sign in again in Settings")
-                }
-                _ => e,
-            }
-        })?;
-        let answer: Answer = serde_json::from_slice(&answer).context("invalid answer")?;
+        let answer = post(&format!("{url}/sync"), &token, body)?;
+        let answer: Value = serde_json::from_slice(&answer).context("invalid answer")?;
+        let now = answer["now"].as_i64().context("invalid answer")?;
+        let (more, again) = (answer["more"] == true, answer["again"] == true);
+        let news = answer["changes"].as_array().map_or(&[][..], |all| all);
         let mut db = db();
         let tx = db.transaction()?;
         for one in &sent {
@@ -215,18 +227,24 @@ pub fn run() -> Result<Vec<String>> {
             )?
             .execute(params![one.doc, one.kind, one.id, one.at])?;
         }
-        for change in &answer.changes {
-            take(&tx, change, answer.again, &mut changed)?;
+        for change in news.iter().filter_map(Change::read) {
+            take(&tx, &change, again, &mut changed)?;
         }
-        if answer.again {
-            tx.execute("UPDATE sync SET waiting = max(waiting, 1)", [])?;
+        if again {
+            // Also what was deleted, unless the mark only moved.
+            tx.execute(
+                "UPDATE sync SET waiting = CASE WHEN kind = 'mark'
+                    AND NOT EXISTS (SELECT 1 FROM marks WHERE uid = sync.id) THEN 4 ELSE 3 END
+                 WHERE NOT waiting",
+                [],
+            )?;
         }
         let set = "INSERT OR REPLACE INTO settings VALUES (?, ?)";
-        tx.execute(set, ["sync_since", &answer.now.to_string()])?;
+        tx.execute(set, ["sync_since", &now.to_string()])?;
         tx.execute(set, ["synced", &db::now().to_string()])?;
         tx.commit()?;
-        let on = answer.now != since || !sent.is_empty();
-        if !on || !(answer.more || answer.again || sent.len() == MOST) {
+        let on = now != since || rest || !sent.is_empty();
+        if !on || !(more || again || rest) {
             break;
         }
     }
@@ -238,8 +256,7 @@ pub fn run() -> Result<Vec<String>> {
 /// Sends the last changes when the app ends, for a few seconds at most.
 pub fn last() {
     let waits = || -> Result<bool> {
-        let any = "SELECT 1 FROM sync WHERE waiting LIMIT 1";
-        Ok(account().is_some() && view().prepare_cached(any)?.exists([])?)
+        Ok(account().is_some() && view().prepare_cached(WAITING)?.exists([])?)
     };
     if !waits().unwrap_or(false) {
         return;
@@ -262,28 +279,34 @@ struct Key {
     at: i64,
 }
 
-/// What still has to be sent, as this device and as the server calls it.
-fn waiting() -> Result<(Vec<Key>, Vec<Value>)> {
+/// All that waits and has a name that others understand.
+const WAITING: &str = "SELECT s.doc, s.kind, s.id, s.at, s.waiting,
+        CASE WHEN s.doc GLOB 'a[0-9]*' THEN 'article:' || substr(s.doc, 2)
+             WHEN b.remote GLOB 'urn:uuid:*' THEN 'book:' || substr(b.remote, 10)
+             WHEN b.remote IS NULL AND length(b.sum) = 64 THEN 'file:' || b.sum END name
+     FROM sync s LEFT JOIN books b ON s.doc = 'b' || b.id
+     WHERE s.waiting AND name IS NOT NULL";
+
+/// What still has to be sent, as this device and as the server calls it, and
+/// whether that is not all.
+fn waiting() -> Result<(Vec<Key>, Vec<Value>, bool)> {
     let mut db = db();
     let tx = db.transaction()?;
-    let (mut keys, mut out, mut size) = (vec![], vec![], 0);
+    let (mut keys, mut out, mut size, mut rest) = (vec![], vec![], 0, false);
     {
-        let mut stmt = tx.prepare_cached(
-            "SELECT s.doc, s.kind, s.id, s.at, s.waiting,
-                CASE WHEN s.doc GLOB 'a[0-9]*' THEN 'article:' || substr(s.doc, 2)
-                     WHEN b.remote GLOB 'urn:uuid:*' THEN 'book:' || substr(b.remote, 10)
-                     WHEN b.remote IS NULL AND length(b.sum) = 64 THEN 'file:' || b.sum END name
-             FROM sync s LEFT JOIN books b ON s.doc = 'b' || b.id
-             WHERE s.waiting AND name IS NOT NULL LIMIT ?",
-        )?;
-        let mut rows = stmt.query([MOST as i64])?;
+        let mut stmt = tx.prepare_cached(WAITING)?;
+        let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
+            if keys.len() == MOST {
+                rest = true;
+                break;
+            }
             let (doc, kind, id): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
             let (at, how, name): (i64, i64, String) = (r.get(3)?, r.get(4)?, r.get(5)?);
             // Only what was deleted here is deleted elsewhere.
             let value = match (value(&tx, &doc, &kind, &id)?, how) {
                 (Some(value), _) => value,
-                (None, 2) => Value::Null,
+                (None, 2 | 4) => Value::Null,
                 (None, _) => {
                     tx.execute(
                         "DELETE FROM sync WHERE doc = ? AND kind = ? AND id = ?",
@@ -294,6 +317,7 @@ fn waiting() -> Result<(Vec<Key>, Vec<Value>)> {
             };
             size += value.to_string().len();
             if size > LARGEST && !out.is_empty() {
+                rest = true;
                 break;
             }
             out.push(json!({"doc": name, "kind": kind, "id": id, "at": at, "value": value}));
@@ -301,7 +325,7 @@ fn waiting() -> Result<(Vec<Key>, Vec<Value>)> {
         }
     }
     tx.commit()?;
-    Ok((keys, out))
+    Ok((keys, out, rest))
 }
 
 /// How something is now; None when a mark is not there.
@@ -453,12 +477,13 @@ fn take(tx: &Transaction, new: &Change, again: bool, changed: &mut Vec<String>) 
     });
     match row.optional()? {
         // It changed here since we asked, whatever this device's clock says.
-        Some((_, 1..)) if !again => {
+        Some((_, 1 | 2)) => {
             let sql = "UPDATE sync SET at = max(at, ? + 1) WHERE doc = ? AND kind = ? AND id = ?";
             tx.execute(sql, params![at, doc, kind, id])?;
             return Ok(());
         }
-        Some((ours, _)) if again && ours > *at => return Ok(()),
+        // The server lost what it knew, and gets the newer of both.
+        Some((ours, how)) if (again || how > 2) && ours > *at => return Ok(()),
         Some((ours, _))
             if ours == *at && value(tx, &doc, kind, id)?.unwrap_or_default() == *new_value =>
         {
@@ -478,8 +503,10 @@ fn take(tx: &Transaction, new: &Change, again: bool, changed: &mut Vec<String>) 
                 _ => "highlight",
             };
             let pos = receive(new_value).to_string();
+            // One that was put aside with another account comes back.
             let known = tx.execute(
-                "UPDATE marks SET doc = ?, kind = ?, pos = ?, text = ?, note = ? WHERE uid = ?",
+                "UPDATE marks SET doc = ?1, kind = ?2, pos = ?3, text = ?4, note = ?5
+                 WHERE uid = ?6 AND (doc = ?1 OR doc GLOB 'saved-*')",
                 params![doc, kind, pos, text("text"), text("note"), id],
             )?;
             if known == 0 {
@@ -760,7 +787,7 @@ fn letters(chapter: &Chapter) -> Vec<Letter> {
 }
 
 /// Changes something without telling the others, or as a later word on the
-/// same thing (`tell`).
+/// same thing (`tell`). `change` says how many rows it found.
 fn quietly(
     tx: &Transaction,
     (doc, kind, id): (&str, &str, &str),
@@ -773,7 +800,9 @@ fn quietly(
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
     );
     let row = row.optional()?;
-    change()?;
+    if change()? == 0 {
+        return Ok(());
+    }
     let (at, waiting) = row.unwrap_or((0, 0));
     tx.execute(
         "UPDATE sync SET at = ?, waiting = ? WHERE doc = ? AND kind = ? AND id = ?",
@@ -788,8 +817,8 @@ pub fn settle(doc: &str, text: &Text) -> Result<()> {
     if account().is_none() && !has_far(doc)? {
         return Ok(());
     }
-    let mut db = db();
-    let tx = db.transaction()?;
+    // Looking for places takes long, so nobody has to wait for it: what
+    // changes meanwhile stays as it is.
     let near = |pos: &str, words: &str| -> Option<(Value, bool)> {
         let mut pos: Value = serde_json::from_str(pos).ok()?;
         let far = pos.as_object_mut()?.remove("far");
@@ -808,35 +837,42 @@ pub fn settle(doc: &str, text: &Text) -> Result<()> {
     };
     if let Some(id) = doc.strip_prefix('b') {
         let sql = "SELECT position FROM books WHERE id = ?";
-        let place: Option<String> = tx.query_row(sql, [id], |r| r.get(0))?;
-        if let Some((mut place, false)) = place.and_then(|p| near(&p, "")) {
+        let was: Option<String> = view().query_row(sql, [id], |r| r.get(0))?;
+        if let Some((mut place, false)) = was.as_ref().and_then(|p| near(p, "")) {
             for name in ["eb", "eo", "label"] {
                 place.as_object_mut().map(|p| p.remove(name));
             }
+            let mut db = db();
+            let tx = db.transaction()?;
             quietly(&tx, (doc, "place", ""), false, || {
-                let sql = "UPDATE books SET position = ? WHERE id = ?";
-                tx.execute(sql, params![place.to_string(), id])
+                let sql = "UPDATE books SET position = ? WHERE id = ? AND position = ?";
+                tx.execute(sql, params![place.to_string(), id, was])
             })?;
+            tx.commit()?;
         }
     }
     let marks: Vec<(i64, String, String, String, bool)> = {
+        let view = view();
         let sql = "SELECT id, uid, pos, text, kind = 'bookmark' FROM marks WHERE doc = ?";
-        let mut stmt = tx.prepare_cached(sql)?;
+        let mut stmt = view.prepare_cached(sql)?;
         stmt.query_map([doc], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?
     };
-    for (id, uid, pos, words, bookmark) in marks {
+    for (id, uid, was, words, bookmark) in marks {
         let words = if bookmark { "" } else { &*words };
-        if let Some((pos, tell)) = near(&pos, words) {
+        if let Some((pos, tell)) = near(&was, words) {
+            let mut db = db();
+            let tx = db.transaction()?;
             quietly(&tx, (doc, "mark", &uid), tell, || {
-                let sql = "UPDATE marks SET pos = ? WHERE id = ?";
-                tx.execute(sql, params![pos.to_string(), id])
+                let sql = "UPDATE marks SET pos = ? WHERE id = ? AND pos = ?";
+                tx.execute(sql, params![pos.to_string(), id, was])
             })?;
+            tx.commit()?;
         }
     }
-    Ok(tx.commit()?)
+    Ok(())
 }
 
 fn has_far(doc: &str) -> Result<bool> {

@@ -46,6 +46,16 @@ impl Page {
     }
 }
 
+impl Page {
+    /// Fills in who was signed in, for the password to be typed once more.
+    pub fn sign_in_again(&mut self) {
+        if let Some((user, url)) = crate::sync::account() {
+            self.server.url.set(&url);
+            self.server.name.set(&user);
+        }
+    }
+}
+
 const BODY: Style = Style::new(14.0);
 
 /// A label with its controls beside it, or below when there is no room.
@@ -120,6 +130,8 @@ impl App {
 
     fn sync_section(&mut self, ui: &mut Ui, c: &mut Column) {
         let Some((user, url)) = &self.sync.account else {
+            let text = "Feeds, books, reading places, highlights and favorites in one, the same on every device. Your password is not kept.";
+            c.y += ui.paragraph(c.rest(), text, BODY, DIM, 5) + 18.0;
             return self.server_form(ui, c);
         };
         let when = db::setting("synced").and_then(|s| s.parse().ok());
@@ -127,6 +139,8 @@ impl App {
             "Signed in as {user} at {}. {}",
             host(url),
             match (&self.sync.error, when) {
+                _ if self.sync.refused =>
+                    "The server does not know this device any more. Changes are kept: sign in again to send them.".into(),
                 (Some(e), _) => format!("Not synced: {e}. Changes are kept and sent later."),
                 (None, Some(when)) => match super::feeds::ago(when) {
                     now if now == "0m" => "Synced just now.".into(),
@@ -136,6 +150,11 @@ impl App {
             }
         );
         c.y += ui.paragraph(c.rest(), &text, BODY, TEXT, 5) + 12.0;
+        if self.sync.refused {
+            c.y += 6.0;
+            self.server_form(ui, c);
+            c.y += 12.0;
+        }
         let mut wrap = Wrap::new(c.rest(), 40.0);
         match wrap.buttons(ui, &["Sync now", "Sign out"], Kind_::Outlined) {
             Some(0) => {
@@ -162,8 +181,6 @@ impl App {
     }
 
     fn server_form(&mut self, ui: &mut Ui, c: &mut Column) {
-        let text = "Feeds, books, reading places, highlights and favorites in one, the same on every device. Your password is not kept.";
-        c.y += ui.paragraph(c.rest(), text, BODY, DIM, 5) + 18.0;
         let form = &mut self.settings.server;
         let look = FieldLook::default();
         let address = FieldLook {
@@ -205,7 +222,7 @@ impl App {
             form.busy = true;
             form.error.clear();
             let (url, name) = (form.url.text.clone(), form.name.text.trim().to_string());
-            let password = form.password.text.clone();
+            let password = std::mem::take(&mut form.password).text;
             action(
                 move || crate::sync::sign_in(&url, &name, &password),
                 |app, result| {
@@ -215,10 +232,10 @@ impl App {
                         Ok(text) => {
                             *form = SignIn::default();
                             app.say(text);
+                            app.account_changed();
                         }
                         Err(e) => form.error = format!("{e:#}"),
                     }
-                    app.account_changed();
                 },
             );
             ui.again();
@@ -228,7 +245,7 @@ impl App {
     /// Shows what a sign-in or sign-out left.
     fn account_changed(&mut self) {
         self.sync.account = crate::sync::account();
-        self.sync.error = None;
+        (self.sync.error, self.sync.refused) = (None, false);
         self.sync_in(0.0);
         self.settings.loaded = false;
         self.settings.load_account();

@@ -45,13 +45,20 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
   }
 
   func sceneDidEnterBackground(_ scene: UIScene) {
-    // Time to finish what is being written, and to send it.
-    let task = UIApplication.shared.beginBackgroundTask()
+    // Time to finish what is being written, and to send it. Who still has a
+    // task when that is over is ended by the system.
+    var task = UIBackgroundTaskIdentifier.invalid
+    let end = {
+      guard task != .invalid else { return }
+      UIApplication.shared.endBackgroundTask(task)
+      task = .invalid
+    }
+    task = UIApplication.shared.beginBackgroundTask(expirationHandler: end)
     br_close()
     Screen.main.canvas.rest()
     DispatchQueue.global().async {
       br_send()
-      DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) }
+      DispatchQueue.main.async(execute: end)
     }
   }
 

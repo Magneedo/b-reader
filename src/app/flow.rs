@@ -30,6 +30,20 @@ enum Source {
     Nothing,
 }
 
+fn words<'a>(source: &'a Source, lens: &'a [usize]) -> sync::Text<'a> {
+    match source {
+        Source::Book(book) => book.text(),
+        source => sync::Text {
+            lens,
+            firsts: &[],
+            chapter: Box::new(move |_| match source {
+                Source::Article(chapter) => Some(chapter.clone()),
+                _ => None,
+            }),
+        },
+    }
+}
+
 struct Article {
     rows: Vec<Row>,
     index: usize,
@@ -320,7 +334,7 @@ impl Flow {
         self.source = Arc::new(Source::Article(Arc::new(chapter)));
         self.sizes.clear();
         self.open(0, (0, 0));
-        self.settle(common);
+        self.settle(&common.doc);
     }
 
     fn step(&mut self, app: &mut App, common: &mut Common, by: isize) {
@@ -925,25 +939,11 @@ impl Flow {
         parts.join("  ·  ")
     }
 
-    fn words(&self) -> sync::Text<'_> {
-        match &*self.source {
-            Source::Book(book) => book.text(),
-            source => sync::Text {
-                lens: &self.lens,
-                firsts: &[],
-                chapter: Box::new(move |_| match source {
-                    Source::Article(chapter) => Some(chapter.clone()),
-                    _ => None,
-                }),
-            },
-        }
-    }
-
     /// A place as it is kept, with what other programs find it by.
     fn spot(&self, (b, at): Loc) -> Value {
         let o = units(&self.text(b), at);
         let mut place = match &self.chapter {
-            Some(chapter) => self.words().spot(chapter, self.c, b, o),
+            Some(chapter) => words(&self.source, &self.lens).spot(chapter, self.c, b, o),
             None => json!({}),
         };
         for (name, value) in [("c", self.c), ("b", b), ("o", o)] {
@@ -953,9 +953,20 @@ impl Flow {
     }
 
     /// Takes over marks that other devices made.
-    pub fn settle(&self, common: &mut Common) {
-        let _ = sync::settle(&common.doc, &self.words());
-        common.marks = library::marks(Some(&common.doc)).unwrap_or_default();
+    pub fn settle(&self, doc: &str) {
+        let (source, lens) = (self.source.clone(), self.lens.clone());
+        let doc = doc.to_string();
+        action(
+            move || {
+                let _ = sync::settle(&doc, &words(&source, &lens));
+                (library::marks(Some(&doc)).unwrap_or_default(), doc)
+            },
+            |app, (marks, doc)| {
+                if let Some(r) = app.reader.as_mut().filter(|r| r.common.doc == doc) {
+                    r.common.marks = marks;
+                }
+            },
+        );
     }
 
     pub fn save(&mut self, app: &App, ui: &Ui, common: &mut Common) {
