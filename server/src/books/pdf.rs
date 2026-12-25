@@ -83,7 +83,7 @@ impl Words<'_> {
         while self.peek().is_some_and(|b| !blank(b) && !b"()<>[]{}/%".contains(&b)) {
             self.at += 1;
         }
-        &self.d[from..self.at]
+        self.d.get(from..self.at).unwrap_or_default()
     }
 
     fn eat(&mut self, mark: &[u8]) -> bool {
@@ -519,7 +519,7 @@ mod tests {
             Some(Dict(vec![("AB".into(), list), ("T".into(), Text(b"a(b)(c)A".to_vec()))]))
         });
         assert_eq!((see("<48 6>"), see("true")), (Some(Text(b"H`".to_vec())), Some(None)));
-        for odd in ["", "<<", "[1", "<</A", "(a", ")", "<<1 2>>", &"[".repeat(500)] {
+        for odd in ["", "<<", "[1", "[<48", "<</A", "(a", ")", "<<1 2>>", &"[".repeat(500)] {
             assert!(!matches!(see(odd), Some(Dict(_) | List(_))), "{odd}");
         }
         assert_eq!(lines(&[2, 1, 2, 2, 1, 1, 1, 5, 1], 2, 1), [1, 2, 2, 3, 5, 6]);

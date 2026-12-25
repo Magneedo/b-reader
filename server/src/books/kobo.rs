@@ -463,10 +463,10 @@ impl Books {
             drop(db);
             return if me.set.store { self.store(ask) } else { Err(Status(404).into()) };
         };
+        if !shelf.editable(me) {
+            return Err(Status(401).into());
+        }
         if ask.req.method == "DELETE" {
-            if !shelf.editable(me) {
-                return Err(Status(401).into());
-            }
             shelves::delete(&db, &shelf)?;
         } else {
             let sent = ask.sent()?;

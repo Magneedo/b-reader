@@ -157,13 +157,12 @@ impl Paged {
     /// chapters.
     pub fn book(doc: Doc, place: &Value, book: &Book) -> Paged {
         let mut paged = Paged::doc(doc, place);
-        if place["p"].is_null() {
-            let place = if place["far"]["c"].is_null() {
-                place
-            } else {
-                &place["far"]
-            };
-            paged.page = number(place, "c").min(paged.count - 1);
+        let from = match &place["far"] {
+            Value::Null => place,
+            far => far,
+        };
+        if place["p"].is_null() && !from["c"].is_null() {
+            paged.page = number(from, "c").min(paged.count - 1);
         }
         let right_to_left = place["rtl"].as_bool();
         paged.right_to_left = right_to_left.unwrap_or(book.outline.right_to_left);

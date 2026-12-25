@@ -314,7 +314,7 @@ fn simple(rest: &mut &str, depth: usize) -> Option<Vec<Test>> {
                 if !rest.starts_with(']') {
                     how = rest.as_bytes()[0];
                     let sign = if how == b'=' { 1 } else { 2 };
-                    if !b"=~^$*|".contains(&how) || !rest[..sign].ends_with('=') {
+                    if !b"=~^$*|".contains(&how) || !rest.get(..sign)?.ends_with('=') {
                         return None;
                     }
                     *rest = rest[sign..].trim_start();
@@ -410,6 +410,8 @@ mod tests {
             ("p:not(", ""),
             ("*p", ""),
             ("[", ""),
+            ("[a~", ""),
+            ("[a|\u{e9}]", ""),
         ] {
             let texts = page.all(0, selector).into_iter().map(|i| page.text(i));
             let texts: Vec<_> = texts.map(|t| crate::util::squeeze(&t)).collect();

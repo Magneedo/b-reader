@@ -186,7 +186,7 @@ function Marks({ root, doc, all, now, color, more = {} }) {
 			const li = make("li", "");
 			const to = make("button", "");
 			const dot = make("i", "", { className: value.type === "bookmark" ? "bookmark" : value.color });
-			to.append(dot, (value.text || value.q || "Bookmark").slice(0, 120));
+			to.append(dot, (value.text || value.q?.trim() || "Bookmark").slice(0, 120));
 			if (value.note) to.append(make("small", value.note.slice(0, 120)));
 			to.onclick = () => (box.close(), go(value));
 			const away = make("button", "Delete", { className: "plain" });
