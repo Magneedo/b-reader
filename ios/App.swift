@@ -34,7 +34,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
     self.window = window
     guard started else {
       let sorry = UIAlertController(
-        title: nil, message: "B-Reader cannot open its library.", preferredStyle: .alert)
+        title: nil, message: "brenReader cannot open its library.", preferredStyle: .alert)
       return Screen.main.present(sorry, animated: false)
     }
     receive(options.urlContexts.map(\.url))

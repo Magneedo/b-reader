@@ -92,7 +92,7 @@ pub fn send(request: &Request, t: &mut Transfer) -> Result<Result<(), Trouble>> 
         }
     }
     let to = &raw mut *t as *mut c_void;
-    let agent = concat!("B-Reader/", env!("CARGO_PKG_VERSION"), "\0");
+    let agent = concat!("brenReader/", env!("CARGO_PKG_VERSION"), "\0");
     let code = unsafe {
         (c.reset)(handle);
         let long = |option: c_int, value: c_long| (c.setopt)(handle, option, value);

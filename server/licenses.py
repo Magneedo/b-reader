@@ -33,7 +33,7 @@ def add(name, *path):
     texts.setdefault(" ".join(text.split()), (text.strip(), []))[1].append(name)
 
 
-add("B-Reader Server", "LICENSE")
+add("brenReader Server", "LICENSE")
 for package in sorted((packages[p] for p in built), key=lambda p: (p["name"], p["version"])):
     folder = os.path.dirname(package["manifest_path"])
     if package["source"] is None:
@@ -45,8 +45,8 @@ for package in sorted((packages[p] for p in built), key=lambda p: (p["name"], p[
         add(package["name"], folder, file)
 
 with open("src/web/licenses.txt", "w", encoding="utf-8") as out:
-    print("""B-Reader Server is free software under the GNU Affero General Public License, version 3 or \
-later. Its source is at https://github.com/Magneedo/b-reader
+    print("""brenReader Server is free software under the GNU Affero General Public License, version 3 or \
+later. Its source is at https://github.com/Magneedo/brenReader
 
 It is built with the software below, with SQLite (public domain), and with the Rust standard \
 library (MIT, The Rust Project Contributors); the static program also holds musl (MIT, Rich \

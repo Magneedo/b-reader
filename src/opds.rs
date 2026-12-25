@@ -135,7 +135,7 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
             let attr = |name| doc.attr(link, name).unwrap_or("");
             let (rel, kind) = (attr("rel"), attr("type"));
             if rel.starts_with("http://opds-spec.org/acquisition") {
-                // B-Reader Server also offers Kobo's EPUB variant under the same type.
+                // brenReader Server also offers Kobo's EPUB variant under the same type.
                 let kind = match attr("title") {
                     "KEPUB" => "application/kepub+zip",
                     _ => kind,
@@ -156,7 +156,7 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
         }
         let first = |name| named(entry, name).next().map(|n| spaced(doc, n));
         let body = first("content").or(first("summary")).unwrap_or_default();
-        // B-Reader Server writes the series as a "SERIES: name [n]" line of the description.
+        // brenReader Server writes the series as a "SERIES: name [n]" line of the description.
         let (mut series, mut description) = (String::new(), vec![]);
         for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
             match line.strip_prefix("SERIES:") {

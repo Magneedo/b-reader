@@ -449,7 +449,7 @@ mod tests {
     fn renders_a_page() {
         // The smallest useful PDF: one page with the word Hello.
         let pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 44>>stream\nBT /F1 24 Tf 20 40 Td (Hello world) Tj ET\nendstream\nendobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n";
-        let path = std::env::temp_dir().join(format!("b-reader-{}.pdf", std::process::id()));
+        let path = std::env::temp_dir().join(format!("brenreader-{}.pdf", std::process::id()));
         std::fs::write(&path, pdf).unwrap();
         let doc = open(&path).unwrap();
         assert_eq!((doc.pages, doc.first), (1, [200.0, 100.0]));

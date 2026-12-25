@@ -21,7 +21,7 @@ use crate::ui::*;
 use crate::{db, sync};
 pub use pictures::Pictures;
 
-pub const NAME: &str = "B-Reader";
+pub const NAME: &str = "brenReader";
 pub const ZOOMS: [i32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
 
 const PAGES: [(char, &str); 4] = [
@@ -129,7 +129,7 @@ pub struct App {
     sync: Syncing,
 }
 
-/// When to talk to the B-Reader Server next, while somebody is signed in.
+/// When to talk to the brenReader Server next, while somebody is signed in.
 #[derive(Default)]
 struct Syncing {
     account: Option<(String, String)>,

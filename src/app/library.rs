@@ -377,9 +377,9 @@ impl App {
                         close = true;
                         self.remove(&book);
                     } else {
-                        // On iOS the file is B-Reader's own copy and goes too.
+                        // On iOS the file is brenReader's own copy and goes too.
                         let what = match ui.phone {
-                            true => "B-Reader deletes its copy of the file.",
+                            true => "brenReader deletes its copy of the file.",
                             false => "The file itself is not deleted; its highlights and notes are kept for export.",
                         };
                         let text = format!("Remove “{}” from the library? {what}", book.title);

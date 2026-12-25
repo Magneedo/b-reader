@@ -1,4 +1,4 @@
-//! One sign-in for a B-Reader Server, which keeps places, marks, favorites,
+//! One sign-in for a brenReader Server, which keeps places, marks, favorites,
 //! finished and opened books the same on every device (`server/docs/sync.md`).
 //! While somebody is signed in, triggers in the database note what changes and
 //! when; [`run`] sends that and takes over what other devices did.
@@ -23,7 +23,8 @@ const LARGEST: usize = 1 << 20;
 const LONGEST: usize = 6000;
 /// Letters that find a place again.
 const LETTERS: usize = 64;
-/// Whose exact places we can read.
+/// Whose exact places we can read. The app was called that once; places that
+/// are already on servers and devices still say so.
 const US: &str = "b-reader";
 
 /// One sync, sign-in or sign-out at a time.
@@ -97,7 +98,7 @@ pub fn sign_in(address: &str, name: &str, password: &str) -> Result<String> {
         match status {
             Some(300..=399) => anyhow::anyhow!("the server redirects; enter its final address"),
             Some(401 | 403) => anyhow::anyhow!("wrong name or password"),
-            Some(404 | 405) => anyhow::anyhow!("there is no B-Reader Server at this address"),
+            Some(404 | 405) => anyhow::anyhow!("there is no brenReader Server at this address"),
             Some(429) => anyhow::anyhow!("too many tries; wait ten minutes"),
             _ => e,
         }
@@ -105,7 +106,7 @@ pub fn sign_in(address: &str, name: &str, password: &str) -> Result<String> {
     let answer: Value = serde_json::from_slice(&answer).unwrap_or_default();
     let token = answer["token"]
         .as_str()
-        .context("there is no B-Reader Server at this address")?;
+        .context("there is no brenReader Server at this address")?;
     if let Err(e) = keep(&base, name, token, answer["feeds"].as_str()) {
         let _ = post(&format!("{base}/sync/sign-out"), token, json!({}));
         return Err(e);
@@ -189,9 +190,9 @@ fn forget() -> Result<()> {
 fn device() -> String {
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     match name.trim() {
-        "" if cfg!(target_os = "ios") => "B-Reader on iPhone or iPad".into(),
-        "" => "B-Reader".into(),
-        name => format!("B-Reader on {name}"),
+        "" if cfg!(target_os = "ios") => "brenReader on iPhone or iPad".into(),
+        "" => "brenReader".into(),
+        name => format!("brenReader on {name}"),
     }
 }
 

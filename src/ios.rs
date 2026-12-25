@@ -1,4 +1,4 @@
-//! The app on iOS: what `ios/breader.h` says the Swift shell calls, and what
+//! The app on iOS: what `ios/brenreader.h` says the Swift shell calls, and what
 //! the rest of the app has the system do.
 
 use std::cell::RefCell;
@@ -445,7 +445,7 @@ impl Drawer {
 
 pub fn send(request: &Request, t: &mut Transfer) -> Result<Result<(), Trouble>> {
     let text = |text: &str| CString::new(text).map_err(|_| anyhow!("invalid address"));
-    let mut headers = format!("User-Agent: B-Reader/{}\n", env!("CARGO_PKG_VERSION"));
+    let mut headers = format!("User-Agent: brenReader/{}\n", env!("CARGO_PKG_VERSION"));
     for (name, value) in request.headers {
         headers += &format!("{name}: {value}\n");
     }

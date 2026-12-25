@@ -534,7 +534,7 @@ fn edit(here: &Here, id: i64, trouble: &str) -> Result<Res> {
     out += "</section>";
 
     let mut full = check("readable", "Always load the full text", a.get("readable").yes());
-    full += "<p class=\"dim\">For feeds that only send a summary. B-Reader finds the text on the page, or takes what these CSS selectors name.</p>";
+    full += "<p class=\"dim\">For feeds that only send a summary. brenReader finds the text on the page, or takes what these CSS selectors name.</p>";
     full += &field("path", "Selector of the text", &plain(&f.path), " spellcheck=\"false\"");
     full += &field(
         "path_entries_filter",

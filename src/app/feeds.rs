@@ -228,7 +228,7 @@ impl App {
         let text = "For servers with Google Reader's interface. Use the password your server has for apps.";
         c.y += ui.paragraph(c.rest(), text, Style::new(14.0), DIM, 9) + 12.0;
         if self.page == 0 {
-            let label = "Use a B-Reader Server instead";
+            let label = "Use a brenReader Server instead";
             let mut place = c.take(40.0);
             place.w = ui.button_width(None, label);
             if ui.button(place, Kind_::Outlined, None, label) {

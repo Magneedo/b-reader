@@ -1,11 +1,11 @@
 [package]
-name = "b-reader-server"
-version = "0.2.0"
+name = "brenreader-server"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-or-later"
 publish = false
-description = "Books and feeds for B-Reader and other reading apps, from a server of your own"
+description = "Books and feeds for brenReader and other reading apps, from a server of your own"
 
 # On its own: the apps build without this folder, and this builds without them.
 [workspace]

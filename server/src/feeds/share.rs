@@ -314,7 +314,7 @@ fn outline(out: &mut String, feed: &Feed, private: bool) {
 /// how to fetch them, keys in addresses too, is only for the owner.
 pub fn opml(title: &str, tree: &[Category], alone: Option<&Feed>, muted: bool, private: bool) -> String {
     let mut out = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml xmlns:b=\"https://github.com/Magneedo/b-reader\" version=\"2.0\">\n\
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml xmlns:b=\"https://github.com/Magneedo/brenReader\" version=\"2.0\">\n\
          <head>\n<title>{}</title>\n<dateCreated>{}</dateCreated>\n</head>\n<body>\n",
         xml(title),
         time::mail(time::now(), 0)

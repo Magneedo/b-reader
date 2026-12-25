@@ -13,9 +13,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use breader::app::{NAME, Shell};
-use breader::ui::{Cursor, Event, Key, Mods, System};
-use breader::{db, jobs, sync};
+use brenreader::app::{NAME, Shell};
+use brenreader::ui::{Cursor, Event, Key, Mods, System};
+use brenreader::{db, jobs, sync};
 use softbuffer::Surface;
 use speak::{Voice, Wish};
 use winit::application::ApplicationHandler;
@@ -409,7 +409,7 @@ impl Open {
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.paint() {
-                    eprintln!("b-reader: cannot draw: {e}");
+                    eprintln!("brenreader: cannot draw: {e}");
                 }
             }
             _ => {}
@@ -429,7 +429,7 @@ impl ApplicationHandler<News> for Program {
         match self.start(events) {
             Ok(open) => self.open = Some(open),
             Err(e) => {
-                eprintln!("b-reader: {e:#}");
+                eprintln!("brenreader: {e:#}");
                 std::process::exit(1);
             }
         }
@@ -569,7 +569,7 @@ fn main() {
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
             Some("--version") => return println!("{NAME} {}", env!("CARGO_PKG_VERSION")),
-            Some("--help") => return println!("Usage: b-reader [FILE]..."),
+            Some("--help") => return println!("Usage: brenreader [FILE]..."),
             _ => files.push(std::path::absolute(&arg).unwrap_or(arg.into())),
         }
     }
@@ -581,7 +581,7 @@ fn main() {
     let events = match EventLoop::with_user_event().build() {
         Ok(events) => events,
         Err(e) => {
-            eprintln!("b-reader: no Wayland or X11 display: {e}");
+            eprintln!("brenreader: no Wayland or X11 display: {e}");
             std::process::exit(1);
         }
     };
@@ -607,7 +607,7 @@ fn main() {
     sync::last();
     db::tidy();
     if let Err(e) = end {
-        eprintln!("b-reader: {e}");
+        eprintln!("brenreader: {e}");
         std::process::exit(1);
     }
 }

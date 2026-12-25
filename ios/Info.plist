@@ -5,9 +5,9 @@
 	<key>CFBundleIdentifier</key>
 	<string>xyz.brendynmarroquin.breader</string>
 	<key>CFBundleName</key>
-	<string>B-Reader</string>
+	<string>brenReader</string>
 	<key>CFBundleExecutable</key>
-	<string>B-Reader</string>
+	<string>brenReader</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -90,7 +90,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>B-Reader reaches feed and book servers in your own network.</string>
+	<string>brenReader reaches feed and book servers in your own network.</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>CFBundleDocumentTypes</key>

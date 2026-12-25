@@ -15,24 +15,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "b-reader-server"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "bcrypt",
- "image-webp",
- "jpeg-encoder",
- "libc",
- "miniz_oxide",
- "ring",
- "rusqlite",
- "rustls",
- "serde_json",
- "zune-jpeg",
- "zune-png",
-]
-
-[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -64,6 +46,24 @@ checksum = "62ce3946557b35e71d1bbe07ec385073ce9eda05043f95de134eb578fcf1a298"
 dependencies = [
  "byteorder",
  "cipher",
+]
+
+[[package]]
+name = "brenreader-server"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "bcrypt",
+ "image-webp",
+ "jpeg-encoder",
+ "libc",
+ "miniz_oxide",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "serde_json",
+ "zune-jpeg",
+ "zune-png",
 ]
 
 [[package]]

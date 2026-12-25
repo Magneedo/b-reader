@@ -1,7 +1,7 @@
-//! B-Reader Server: books and feeds in one place, for browsers, the B-Reader
+//! brenReader Server: books and feeds in one place, for browsers, the brenReader
 //! apps, Kobo readers and whatever speaks OPDS, Google Reader or Fever.
 //!
-//!     b-reader-server <data folder> [<address>]
+//!     brenreader-server <data folder> [<address>]
 //!
 //! Without an address the socket comes from systemd, or else it is
 //! 127.0.0.1:8087. In the data folder are
@@ -185,7 +185,7 @@ impl App for &'static Server {
 }
 
 fn run(args: &[String]) -> Result<()> {
-    let data = Path::new(args.first().context("usage: b-reader-server <data folder> [<address>]")?);
+    let data = Path::new(args.first().context("usage: brenreader-server <data folder> [<address>]")?);
     util::step_down(data)?;
     let own = data.join("server.db");
     let sync = Sync::load(&own)?;

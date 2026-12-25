@@ -1,4 +1,4 @@
-//! B-Reader: feeds, books and comics in one small program.
+//! brenReader: feeds, books and comics in one small program.
 
 pub mod address;
 pub mod app;

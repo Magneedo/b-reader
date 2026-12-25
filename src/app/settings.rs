@@ -21,7 +21,7 @@ pub struct Page {
     licenses: Option<Vec<String>>,
 }
 
-/// Address, name and password for a B-Reader Server.
+/// Address, name and password for a brenReader Server.
 #[derive(Default)]
 struct SignIn {
     url: Field,
@@ -93,7 +93,7 @@ impl App {
         ui.scroll_free(ui.id("settings"), r, |ui, r| {
             let mut c = Column::new(middle(r, 640.0).inset(16.0, 0.0));
             c.y += 16.0;
-            self.section(ui, &mut c, "B-Reader Server", Self::sync_section);
+            self.section(ui, &mut c, "brenReader Server", Self::sync_section);
             if self.sync.account.is_none() {
                 self.section(ui, &mut c, "Feeds", Self::feeds_section);
                 self.section(ui, &mut c, "Book server", Self::server_section);
@@ -482,6 +482,6 @@ fn licenses() -> Vec<String> {
     let file = program.map(|p| p.with_file_name("licenses.txt"));
     let text = file.and_then(std::fs::read_to_string);
     let text =
-        text.unwrap_or_else(|_| "B-Reader is free software under the AGPL 3.0 or later.".into());
+        text.unwrap_or_else(|_| "brenReader is free software under the AGPL 3.0 or later.".into());
     text.split("\n\n").map(str::to_string).collect()
 }

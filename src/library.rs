@@ -471,6 +471,10 @@ pub fn mark_delete(id: i64) -> Result<()> {
     Ok(())
 }
 
+/// How the names and first lines of our notes call the app, now and before
+/// version 0.5.0.
+const MADE_BY: [&str; 2] = ["brenReader", "B-Reader"];
+
 /// Writes one Markdown note per book or article that has highlights, notes
 /// or bookmarks into `dir`, and returns how many. The files are rewritten
 /// whole each time.
@@ -478,7 +482,7 @@ pub fn export(dir: &Path) -> Result<usize> {
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let owner = db::setting("export_owner").context("missing export identity")?;
-    let prefix = format!("<!-- B-Reader export: {owner}:");
+    let first_line = |by: &str| format!("<!-- {by} export: {owner}:");
     std::fs::create_dir_all(dir)?;
     let db = db();
     let mut stmt =
@@ -535,7 +539,7 @@ pub fn export(dir: &Path) -> Result<usize> {
         let Some((title, author, url)) = found else {
             continue;
         };
-        let marker = format!("{prefix}{doc} -->\n");
+        let marker = format!("{}{doc} -->\n", first_line(MADE_BY[0]));
         let mut out = format!("{marker}# {title}\n\n");
         if !author.is_empty() {
             out += &format!("{author}\n\n");
@@ -575,7 +579,7 @@ pub fn export(dir: &Path) -> Result<usize> {
             }
             name.push(c);
         }
-        let path = dir.join(format!("{} - B-Reader {owner}-{doc}.md", name.trim()));
+        let path = dir.join(format!("{} - {} {owner}-{doc}.md", name.trim(), MADE_BY[0]));
         managed.insert(path.clone());
         let old = match std::fs::read_to_string(&path) {
             Ok(text) => Some(text),
@@ -605,26 +609,62 @@ pub fn export(dir: &Path) -> Result<usize> {
         if managed.contains(&entry.path())
             || !entry.file_type()?.is_file()
             || entry.path().extension().is_none_or(|ext| ext != "md")
-            || !entry
-                .file_name()
-                .to_string_lossy()
-                .contains(&format!(" - B-Reader {owner}-"))
         {
             continue;
         }
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let made_by = |by: &&str| file.contains(&format!(" - {by} {owner}-"));
+        let Some(by) = MADE_BY.into_iter().find(made_by) else {
+            continue;
+        };
         use std::io::BufRead;
         let mut first = String::new();
         std::io::BufReader::new(std::fs::File::open(entry.path())?).read_line(&mut first)?;
         if let Some(doc) = first
-            .strip_prefix(&prefix)
+            .strip_prefix(&first_line(by))
             .and_then(|s| s.strip_suffix(" -->\n"))
-            && entry
-                .file_name()
-                .to_string_lossy()
-                .ends_with(&format!(" - B-Reader {owner}-{doc}.md"))
+            && file.ends_with(&format!(" - {by} {owner}-{doc}.md"))
         {
             std::fs::remove_file(entry.path())?;
         }
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Notes from before the app had its present name are replaced, and
+    /// nobody else's are touched.
+    #[test]
+    fn export_replaces_its_older_notes() {
+        let home = std::env::temp_dir().join(format!("brenreader-export-{}", std::process::id()));
+        let at = |name: &str| home.join(name).to_string_lossy().into_owned();
+        db::init(&at("data"), &at("cache")).unwrap();
+        db().execute_batch(
+            "INSERT INTO mark_documents(doc, title, author, url) VALUES ('b7', 'Dune', '', '');
+             INSERT INTO marks(doc, kind, pos, text, note, created) VALUES ('b7', 'highlight', '{}', 'Fear', '', 1);",
+        )
+        .unwrap();
+        let owner = db::setting("export_owner").unwrap();
+        let notes = home.join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let old = notes.join(format!("Dune - B-Reader {owner}-b7.md"));
+        let copy = notes.join(format!("Mine - B-Reader {owner}-b7 copy.md"));
+        let other = notes.join("Other - B-Reader 0-b7.md");
+        for path in [&old, &copy, &other] {
+            std::fs::write(
+                path,
+                format!("<!-- B-Reader export: {owner}:b7 -->\n# Dune\n"),
+            )
+            .unwrap();
+        }
+        assert_eq!(export(&notes).unwrap(), 1);
+        let new = notes.join(format!("Dune - brenReader {owner}-b7.md"));
+        let text = std::fs::read_to_string(&new).unwrap();
+        assert!(text.starts_with(&format!("<!-- brenReader export: {owner}:b7 -->\n# Dune\n")));
+        assert!(!old.exists() && copy.exists() && other.exists());
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }
