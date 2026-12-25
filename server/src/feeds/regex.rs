@@ -251,7 +251,10 @@ impl Regex {
                     None => None,
                 },
                 Op::Done => {
-                    back.truncate(floor);
+                    // No other way in there counts any more. What its groups
+                    // held before does, once a way from before is tried.
+                    let inner = back.split_off(floor);
+                    back.extend(inner.into_iter().filter(|b| matches!(b, Back::Slot(..))));
                     return Some(at);
                 }
             };
@@ -699,6 +702,10 @@ mod tests {
             ("/a\\/b\\.c/", "a/b.c", "a/bxc"),
             ("/\\x41\\x{fc}/", "Aü", "Au"),
             ("/.*foo/", "a\nb foo", "fo"),
+            // What a group held in there is forgotten with the way that led in.
+            ("/(?:(?=(a))ab|a)\\1c/", "abac", "aac"),
+            ("/(?:(?>(a))b|a)\\1c/", "abac", "aac"),
+            ("/(?=(a))\\1{2}/", "aa", "ab"),
         ] {
             let re = Regex::delimited(pattern).unwrap_or_else(|| panic!("{pattern}"));
             assert!(re.fits(yes, &mut 1000), "{pattern} should fit {yes:?}");
