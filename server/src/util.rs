@@ -483,7 +483,18 @@ fn steps(path: &str) -> String {
 
 /// A host name in the letters DNS knows (RFC 3492 for the others).
 fn ascii(host: &str) -> Result<String> {
-    if host.is_empty() || host.contains([' ', '%', '/', '"', '<', '>', '\0', '|', '^']) {
+    // DNS has no longer ones, and working one out takes time.
+    let odd = |c: char| match c.is_ascii() {
+        true => !c.is_ascii_alphanumeric() && !"-._".contains(c),
+        false => c.is_whitespace() || c.is_control(),
+    };
+    // IPv6 comes in brackets, and nothing else has some.
+    let six = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    let fine = match six {
+        Some(ip) => ip.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => !host.is_empty() && !host.contains(odd),
+    };
+    if !fine || host.len() > 1000 {
         bail!("odd host name");
     }
     if host.is_ascii() {
@@ -600,6 +611,25 @@ mod tests {
         ] {
             let url = base.join(link).map(|u| u.to_string());
             assert_eq!(url.unwrap_or_default(), to, "{link}");
+        }
+        let long: String = ('\u{4e00}'..'\u{9fff}').collect();
+        for host in [
+            &*long,
+            "a b",
+            "ev\til.org",
+            "%09x",
+            "x.org%0d%0ay%3Az",
+            "a\u{85}b",
+            "a{b",
+            "a:b:80",
+            "a%3Fb",
+            "a&b",
+            "[::1]x",
+            "x[::1]",
+            "[]",
+            "[::x]",
+        ] {
+            assert!(Url::parse(&format!("https://{host}/")).is_err());
         }
     }
 }

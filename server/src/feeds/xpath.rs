@@ -113,7 +113,7 @@ pub fn read(text: &str) -> Result<Expr> {
     ensure!(text.len() <= LONGEST, "a path is too long");
     let mut from = Reader { rest: text, depth: 0, signs: 0 };
     let expr = from.two(0)?;
-    ensure!(from.rest.trim().is_empty(), "odd place in a path: {}", from.rest.trim());
+    ensure!(from.rest.trim().is_empty(), "odd place in a path: {:?}", from.rest.trim());
     Ok(expr)
 }
 
