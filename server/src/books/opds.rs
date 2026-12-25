@@ -1,14 +1,13 @@
 //! Catalogues for reading apps (OPDS): Atom feeds with the addresses, ids and
-//! fields Calibre-Web gave them, so that what an app remembers stays right.
+//! fields they always had, so that what an app remembers stays right.
 
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::files::{Client, Which, mime};
-use super::library::{self, ALL, Book, Group, What, list, stamp, written};
+use super::library::{self, ALL, Book, Group, What, list, stamp};
 use super::people::{
     self, AUTHOR, CATEGORY, DOWNLOAD, FORMAT, HOT, LANGUAGE, PUBLISHER, RANDOM, RATED, RATING, READ, RECENT,
     SERIES,
@@ -16,7 +15,7 @@ use super::people::{
 use super::{Books, Me, number, shelves};
 use crate::html::esc;
 use crate::http::{Req, Res, Status};
-use crate::{add, clean, util};
+use crate::{add, util};
 
 const FEED: &str = "application/atom+xml;profile=opds-catalog";
 /// Apps know the catalogue by this.
@@ -70,7 +69,7 @@ impl Books {
         if named.is_some_and(|u| u.guest()) && guest.is_some() {
             return Ok(guest.map(|g| Me::new(g, set)));
         }
-        let Some(user) = crate::server().accounts.app(req, name, password)?.and_then(|m| m.books) else {
+        let Some(user) = crate::server().accounts.app(req, name, password)?.map(|m| m.books) else {
             return Ok(None);
         };
         Ok(people::user(&*self.db()?, user)?.map(|u| Me::new(u, set)))
@@ -116,7 +115,7 @@ impl Books {
         let see = |bit: i64| if me.user.sees(bit) { Ok(()) } else { Err(Status(404)) };
         let books = |what: &What, order: &str| -> Result<Part> {
             let page = list(&db, &me, what, order, per, offset, true)?;
-            Ok((entries(&db, &me, &page)?, library::count(&db, &me, what)?))
+            Ok((entries(&page)?, library::count(&db, &me, what)?))
         };
         let links = |all: Vec<(String, String)>| -> Part {
             let mut out = String::new();
@@ -154,7 +153,7 @@ impl Books {
             }
             ["discover"] => {
                 see(RANDOM)?;
-                (entries(&db, &me, &list(&db, &me, &ALL, "random()", per, 0, true)?)?, 0)
+                (entries(&list(&db, &me, &ALL, "random()", per, 0, true)?)?, 0)
             }
             ["rated"] => {
                 see(RATED)?;
@@ -168,8 +167,8 @@ impl Books {
                 if me.user.guest() || !me.user.sees(READ) {
                     bail!(Status(403));
                 }
-                let read = library::finished(&me);
-                let filter = if path[0] == "readbooks" { read } else { format!("NOT {read}") };
+                let read = library::FINISHED;
+                let filter = if path[0] == "readbooks" { read.into() } else { format!("NOT {read}") };
                 books(&What { filter: &filter, ..ALL }, "b.id")?
             }
             ["shelfindex"] => {
@@ -194,7 +193,7 @@ impl Books {
                 };
                 match library::words(&term) {
                     Some(words) => {
-                        let filter = library::found(&library::shown_columns(&db, &me)?);
+                        let filter = library::found();
                         books(
                             &What { filter: &filter, args: &[(":words", &words)], archived: true, ..ALL },
                             "b.sort",
@@ -243,7 +242,7 @@ impl Books {
         let mut out = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:dcterms=\"http://purl.org/dc/terms/\">\n\
-             <icon>/static/favicon.ico</icon>\n<id>{ID}</id>\n<updated>{}</updated>\n\
+             <icon>/favicon.ico</icon>\n<id>{ID}</id>\n<updated>{}</updated>\n\
              <title>{name}</title>\n<author><name>{name}</name></author>\n",
             iso(library::now())
         );
@@ -275,47 +274,6 @@ impl Books {
         out += &body;
         out += "</feed>\n";
         Ok(answer(out))
-    }
-
-    /// One book the way the Calibre Companion app asks for it.
-    pub fn companion(&self, req: &Req, uuid: &str) -> Result<Res> {
-        let Some(me) = self.caller(req)? else { return Ok(stranger()) };
-        let found = library::one(&*self.db()?, &me, "instr(b.uuid, lower(:x))", &uuid, true)?;
-        let Some(b) = found else { return Ok(Res::text("")) };
-        let time = |at: i64| stamp(at).trim_end_matches(".000000").to_string();
-        let file = |kind: &str| format!("/opds/download/{}/{}/", b.id, kind.to_lowercase());
-        let files = |all: &[library::Format]| -> Value {
-            all.iter()
-                .map(|f| (f.kind.to_lowercase(), file(&f.kind).into()))
-                .collect::<serde_json::Map<_, _>>()
-                .into()
-        };
-        let about = |f: &library::Format| json!({"mtime": time(b.changed), "size": f.size, "path": ""});
-        let cover = format!("/opds/cover/{}", b.id);
-        Ok(Res::json(&json!({
-            "application_id": b.id,
-            "uuid": b.uuid,
-            "title": b.title,
-            "title_sort": b.sort,
-            "authors": b.ordered().iter().map(|a| library::shown(&a.name)).collect::<Vec<_>>(),
-            "author_sort": b.author_sort,
-            "series": null,
-            "series_index": b.series.as_ref().map(|_| format!("{:?}", b.index)),
-            "tags": b.tags.iter().map(|t| &t.name).collect::<Vec<_>>(),
-            "languages": b.languages,
-            "rating": b.rating.map_or(json!(0.0), |r| json!(format!("{r}.0"))),
-            "comments": b.comment.as_deref().unwrap_or(""),
-            "pubdate": time(b.published),
-            "timestamp": time(b.added),
-            "last_modified": time(b.changed),
-            "cover": cover,
-            "thumbnail": cover,
-            "formats": b.formats.iter().map(|f| &f.kind).collect::<Vec<_>>(),
-            "format_metadata":
-                b.formats.iter().map(|f| (f.kind.clone(), about(f))).collect::<serde_json::Map<_, _>>(),
-            "main_format": files(&b.formats[..b.formats.len().min(1)]),
-            "other_formats": files(b.formats.get(1..).unwrap_or(&[])),
-        })))
     }
 }
 
@@ -363,12 +321,7 @@ fn description(me: &Me) -> String {
 
 /// The books of a page. Apps read the lines of the description, so each fact
 /// has one of its own.
-fn entries(db: &Connection, me: &Me, books: &[Book]) -> Result<String> {
-    let mut columns = vec![];
-    for c in library::shown_columns(db, me)? {
-        let values = library::values(db, me, &c, books)?;
-        columns.push((c, values));
-    }
+fn entries(books: &[Book]) -> Result<String> {
     let mut out = String::with_capacity(books.len() * 1536);
     for b in books {
         let (id, changed) = (b.id, iso(b.changed));
@@ -403,15 +356,6 @@ fn entries(db: &Connection, me: &Me, books: &[Book]) -> Result<String> {
         if let Some(s) = &b.series {
             let index = format!("{:.2}", b.index);
             add!(out, "SERIES: {} [{}]<br/>\n", esc(&s.name), index.trim_end_matches(".00"));
-        }
-        for (c, values) in &columns {
-            let Some(values) = values.get(&id) else { continue };
-            let all: Vec<String> = values.iter().map(|v| written(c, v)).collect();
-            let mut text = all.join(", ");
-            if c.kind == "comments" {
-                text = clean::words(&text);
-            }
-            add!(out, "{}: {}<br/>\n", esc(&c.name), esc(&text));
         }
         if let Some(text) = &b.comment {
             add!(out, "<p>{}</p>\n", esc(text));

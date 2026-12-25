@@ -223,7 +223,7 @@ fn outlines(text: &str, mine: bool) -> Option<Vec<(String, String, Vec<Feed>)>> 
         });
         match url {
             Some(url) => all[at].2.extend(feed(&dom, i, url, mine)),
-            None => all[at].1 = get(i, "frss:opmlUrl").filter(|_| mine).unwrap_or("").to_string(),
+            None => all[at].1 = ours(&dom, i, "opmlUrl").filter(|_| mine).unwrap_or("").to_string(),
         }
     }
     Some(all)
@@ -235,10 +235,17 @@ fn said<'a>(dom: &'a Dom, i: u32, name: &str) -> Option<&'a str> {
     all.find(|a| a.0.eq_ignore_ascii_case(name)).map(|a| &*a.1)
 }
 
+/// An attribute of our own, whatever a program calls their space.
+fn ours<'a>(dom: &'a Dom, i: u32, name: &str) -> Option<&'a str> {
+    let mut all = dom.attrs(i).iter();
+    let same = |given: &str| given.split_once(':').is_some_and(|g| g.1.eq_ignore_ascii_case(name));
+    all.find(|a| same(&a.0)).map(|a| &*a.1).filter(|v| !v.is_empty())
+}
+
 fn feed(dom: &Dom, i: u32, url: &str, mine: bool) -> Option<Feed> {
     let raw = |name: &str| said(dom, i, name);
     let get = |name: &str| raw(name).map(str::trim).unwrap_or("");
-    let own = |name: &str| raw(&format!("frss:{name}")).filter(|v| !v.is_empty());
+    let own = |name: &str| ours(dom, i, name);
     let lines = |text: &str| Val::from(text.lines().map(Val::from).collect::<Vec<_>>());
     let named =
         |list: &[(i64, &str)], name: &str| list.iter().find(|p| p.1.eq_ignore_ascii_case(name)).map(|p| p.0);

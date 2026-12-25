@@ -22,7 +22,7 @@ const LARGEST: usize = 1 << 20;
 /// A feed's picture.
 pub fn serve(app: &Rss, req: &Req) -> Result<Res> {
     let args = Args(req.args());
-    let name = args.get("h");
+    let name = req.path.strip_prefix("/icon/").unwrap_or("");
     let fits = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     let known = (1..12).contains(&name.len()) && name.bytes().all(fits);
     let data = if known { std::fs::read(app.data.join(format!("favicons/{name}.ico"))).ok() } else { None };

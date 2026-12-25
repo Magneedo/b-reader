@@ -1,5 +1,5 @@
-//! For administrators: accounts, the settings of the old program that still
-//! mean something, numbers, and what runs in the background.
+//! For administrators: accounts, settings, numbers, and what runs in the
+//! background.
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -13,7 +13,7 @@ use super::{Books, Me, Settings};
 use crate::add;
 use crate::html::esc;
 use crate::http::Form;
-use crate::web::{check, field, select};
+use crate::web::{check, field};
 
 impl Books {
     /// The library's settings, and what comes back from their form.
@@ -116,7 +116,7 @@ fn settings(db: &Connection, me: &Me) -> Result<String> {
     };
     let mut out =
         String::from("<form method=\"post\"><div class=\"box\"><h2>Books</h2><div class=\"fields\">");
-    out += &field("config_calibre_web_title", "Name of the OPDS catalogue", &set.name, " maxlength=\"100\"");
+    out += &field("config_title", "Name of the OPDS catalogue", &set.name, " maxlength=\"100\"");
     for ((name, words, least, most), now) in
         NUMBERS[..3].iter().zip([set.per_page, set.random, set.authors_max as i64])
     {
@@ -134,22 +134,6 @@ fn settings(db: &Connection, me: &Me) -> Result<String> {
         "",
     );
     out += &field("config_upload_formats", "File types that may be added", &set.formats.join(", "), "");
-    out += &field("config_columns_to_ignore", "Columns nobody sees, separated by |", &set.ignore, "");
-    let columns = library::columns(db, me)?;
-    let pick = |fits: &dyn Fn(&library::Column) -> bool, none: &str| {
-        let mut all = vec![("0".to_string(), none.to_string())];
-        all.extend(columns.iter().filter(|c| fits(c)).map(|c| (c.id.to_string(), c.name.clone())));
-        all
-    };
-    let reads = pick(&|c| c.kind == "bool" && !c.linked, "Its own list, for each account");
-    out += &select("config_read_column", "Keep what was read in", &set.read_column.to_string(), &reads);
-    let limits = pick(&|c| c.kind == "text", "None");
-    out += &select(
-        "config_restricted_column",
-        "Column that can limit what accounts see",
-        &set.restricted_column.to_string(),
-        &limits,
-    );
     out += &field(
         "config_googlebooks_api_key",
         "Google Books key (optional)",
@@ -218,7 +202,7 @@ fn store(db: &Connection, me: &Me, form: &Form) -> Result<()> {
     for (_, name, _) in SWITCH {
         all.push((name, form.has(name).into()));
     }
-    for name in ["config_calibre_web_title", "config_columns_to_ignore", "config_googlebooks_api_key"] {
+    for name in ["config_title", "config_googlebooks_api_key"] {
         all.push((name, get(name).into()));
     }
     for name in ["config_allowed_tags", "config_denied_tags"] {
@@ -231,13 +215,6 @@ fn store(db: &Connection, me: &Me, form: &Form) -> Result<()> {
         .collect();
     all.push(("config_upload_formats", formats.join(",").into()));
     all.push(("config_title_regex", Settings::rule(&names(&get("articles"))).into()));
-    let columns = library::columns(db, me)?;
-    let column = |name: &str, kind: &str| {
-        let id = get(name).parse::<i64>().unwrap_or(0);
-        if columns.iter().any(|c| c.id == id && c.kind == kind) { id } else { 0 }
-    };
-    all.push(("config_read_column", column("config_read_column", "bool").into()));
-    all.push(("config_restricted_column", column("config_restricted_column", "text").into()));
     let role: i64 = ROLES.iter().filter(|r| form.has(r.1)).map(|r| r.0).sum();
     all.push(("config_default_role", (role & !GUEST).into()));
     let known: i64 = SWITCHES.iter().map(|s| s.0).sum();

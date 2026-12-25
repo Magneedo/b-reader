@@ -25,8 +25,7 @@ const STYLE: &str = "<style type=\"text/css\" class=\"kobostylehacks\">\
 const MOST: u64 = 256 << 20;
 const TITLE_PAGE: &str = "kobo-title.xhtml";
 /// Left behind by other programs.
-const LITTER: [&str; 4] =
-    ["META-INF/calibre_bookmarks.txt", "iTunesMetadata.plist", "__MACOSX/", ".DS_Store"];
+const LITTER: [&str; 4] = ["_bookmarks.txt", "iTunesMetadata.plist", "__MACOSX/", ".DS_Store"];
 
 /// Elements that never have content; HTML writes them without a slash.
 const EMPTY: [&str; 14] = [

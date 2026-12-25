@@ -5,11 +5,9 @@ use std::fs::File;
 use std::path::Path;
 
 use anyhow::Result;
-use rusqlite::types::Value;
-use serde_json::json;
 
 use super::languages;
-use super::library::{Book, Column, moment, stamp};
+use super::library::{Book, float, stamp};
 use super::tags::{Kind, pieces};
 use crate::add;
 use crate::dom::{self, Dom};
@@ -117,7 +115,7 @@ pub fn fixed_layout(path: &Path) -> Result<bool> {
 /// The package with the library's words in place of the book's own. What only
 /// the book knows stays: which picture is its cover, how its pages are laid
 /// out, and the number its fonts may be locked with.
-pub fn rewritten(opf: &str, b: &Book, columns: &[(Column, Vec<Value>)]) -> Option<String> {
+pub fn rewritten(opf: &str, b: &Book) -> Option<String> {
     let (mut at, mut start, mut keep) = (0, None, None);
     let (mut unique, mut prefix, mut tag) = (String::new(), "", String::new());
     let mut kept = vec![];
@@ -158,7 +156,7 @@ pub fn rewritten(opf: &str, b: &Book, columns: &[(Column, Vec<Value>)]) -> Optio
                     add!(tag, " xmlns:{name}=\"{space}\"");
                 }
             }
-            let words = words(b, columns, prefix);
+            let words = words(b, prefix);
             let (before, after) = (&opf[..from], &opf[end..]);
             return Some(format!("{before}{tag}>{words}{}</{prefix}metadata>{after}", kept.concat()));
         }
@@ -167,15 +165,11 @@ pub fn rewritten(opf: &str, b: &Book, columns: &[(Column, Vec<Value>)]) -> Optio
     None
 }
 
-/// The library's words about a book, as Calibre writes them.
-fn words(b: &Book, columns: &[(Column, Vec<Value>)], prefix: &str) -> String {
+/// The library's words about a book.
+fn words(b: &Book, prefix: &str) -> String {
     let time = |at: i64| stamp(at)[..19].replace(' ', "T");
-    let mut out = format!(
-        "<dc:identifier id=\"calibre_id\" opf:scheme=\"calibre\">{}</dc:identifier>\
-         <dc:identifier id=\"uuid_id\" opf:scheme=\"uuid\">{}</dc:identifier>",
-        b.id,
-        esc(&b.uuid)
-    );
+    let mut out =
+        format!("<dc:identifier id=\"uuid_id\" opf:scheme=\"uuid\">{}</dc:identifier>", esc(&b.uuid));
     for (kind, value) in &b.identifiers {
         add!(out, "<dc:identifier opf:scheme=\"{}\">{}</dc:identifier>", esc(kind), esc(value));
     }
@@ -198,67 +192,13 @@ fn words(b: &Book, columns: &[(Column, Vec<Value>)], prefix: &str) -> String {
     for t in &b.tags {
         add!(out, "<dc:subject>{}</dc:subject>", esc(&t.name));
     }
-    let mut meta = |name: &str, content: &str| {
-        add!(out, "<{prefix}meta name=\"calibre:{}\" content=\"{}\"/>", esc(name), esc(content));
-    };
-    let links: serde_json::Map<String, serde_json::Value> =
-        b.authors.iter().map(|a| (a.name.clone(), "".into())).collect();
-    meta("author_link_map", &json!(links).to_string());
     if let Some(s) = &b.series {
-        meta("series", &s.name);
-        meta("series_index", &format!("{:?}", b.index));
-    }
-    if let Some(r) = b.rating.filter(|r| *r > 0) {
-        meta("rating", &r.to_string());
-    }
-    meta("timestamp", &time(b.added));
-    meta("title_sort", &b.sort);
-    for (n, (c, values)) in columns.iter().enumerate() {
-        meta(&format!("user_metadata:#{}", c.label), &column(c, values, n).to_string());
+        let meta = |rest: &str, text: &str| format!("<{prefix}meta {rest}>{}</{prefix}meta>", esc(text));
+        out += &meta("property=\"belongs-to-collection\" id=\"b-series\"", &s.name);
+        out += &meta("refines=\"#b-series\" property=\"collection-type\"", "series");
+        out += &meta("refines=\"#b-series\" property=\"group-position\"", &float(b.index));
     }
     out
-}
-
-/// A column and its value the way Calibre's own exports describe it.
-fn column(c: &Column, values: &[Value], place: usize) -> serde_json::Value {
-    let plain = |v: &Value| match v {
-        Value::Text(t) if c.kind == "datetime" => {
-            let at = stamp(moment(t))[..19].replace(' ', "T") + "+00:00";
-            json!({"__class__": "datetime.datetime", "__value__": at})
-        }
-        Value::Integer(n) if c.kind == "bool" => json!(*n != 0),
-        Value::Integer(n) => json!(n),
-        Value::Real(x) => json!(x),
-        Value::Text(t) => json!(t),
-        _ => serde_json::Value::Null,
-    };
-    let value = match c.multiple {
-        true if !values.is_empty() => values.iter().map(plain).collect(),
-        _ => values.first().map_or(serde_json::Value::Null, plain),
-    };
-    let several = json!({"cache_to_list": "|", "ui_to_list": ",", "list_to_ui": ", "});
-    json!({
-        "table": format!("custom_column_{}", c.id),
-        "column": "value",
-        "datatype": c.kind,
-        "is_multiple": if c.multiple { json!("|") } else { serde_json::Value::Null },
-        "kind": "field",
-        "name": c.name,
-        "search_terms": [format!("#{}", c.label)],
-        "label": c.label,
-        "colnum": c.id,
-        "display": c.display,
-        "is_custom": true,
-        "is_category": matches!(c.kind.as_str(), "text" | "rating" | "enumeration"),
-        "link_column": "value",
-        "category_sort": "value",
-        "is_csp": false,
-        "is_editable": c.editable,
-        "rec_index": place + 22,
-        "#value#": value,
-        "#extra#": null,
-        "is_multiple2": if c.multiple { several } else { json!({}) },
-    })
 }
 
 #[cfg(test)]
@@ -280,15 +220,15 @@ mod tests {
             <opf:meta name=\"cover\" content=\"c\"/><opf:meta property=\"rendition:layout\">x</opf:meta></opf:metadata>\
             <opf:manifest/></opf:package>";
         let book = Book { id: 7, title: "A <b> & c".into(), ..Book::default() };
-        let new = rewritten(opf, &book, &[]).unwrap();
+        let new = rewritten(opf, &book).unwrap();
         assert!(new.starts_with("<?xml version=\"1.0\"?><opf:package unique-identifier=\"u\"><opf:metadata xmlns:dc=\"x\" xmlns:opf="));
         assert!(new.contains("<dc:title>A &lt;b&gt; &amp; c</dc:title>") && !new.contains("Old"));
         assert!(new.ends_with(
             "<dc:identifier id=\"u\">urn:1</dc:identifier><opf:meta name=\"cover\" content=\"c\"/>\
              <opf:meta property=\"rendition:layout\">x</opf:meta></opf:metadata><opf:manifest/></opf:package>"
         ));
-        assert!(rewritten("<package/>", &book, &[]).is_none());
-        let empty = rewritten("<package><metadata/><manifest/></package>", &book, &[]).unwrap();
+        assert!(rewritten("<package/>", &book).is_none());
+        let empty = rewritten("<package><metadata/><manifest/></package>", &book).unwrap();
         assert!(empty.ends_with("</metadata><manifest/></package>"));
     }
 }

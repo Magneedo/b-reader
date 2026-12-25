@@ -6,9 +6,10 @@
 //! Without an address the socket comes from systemd, or else it is
 //! 127.0.0.1:8087. In the data folder are
 //!
-//!     library/    a Calibre library
-//!     books/      accounts, shelves and reading states, as Calibre-Web keeps them
-//!     feeds/      feeds and articles, as FreshRSS keeps them
+//!     server.db   accounts, signed-in devices and what these share
+//!     library/    the books: metadata.db, and a folder for each author
+//!     books/      app.db: shelves, reading states, settings
+//!     feeds/      feeds and articles
 //!     cache/      small covers and the like; may be deleted
 
 mod accounts;
@@ -71,10 +72,7 @@ impl Server {
         let first = parts.first().map_or("", String::as_str);
         // What apps ask for; each of these knows who asks by itself.
         match first {
-            "i" if !matches!(req.arg("a").as_deref(), Some("rss" | "opml")) => {
-                return Ok(Res::redirect("/feeds"));
-            }
-            "i" | "api" | "f.php" => return self.feeds.serve(req),
+            "api" | "icon" => return self.feeds.serve(req),
             "kobo" | "opds" => return self.books.apps(req),
             "sync" => return self.sync.serve(req, &self.accounts),
             _ => {}
@@ -104,8 +102,7 @@ impl Server {
     fn pages(&self, req: &mut Req, me: Option<&Me>, first: &str) -> Result<Res> {
         match first {
             "" => {
-                let feeds =
-                    me.map_or(self.feeds.system()?.get("allow_anonymous").yes(), |m| m.feeds.is_some());
+                let feeds = me.is_some() || self.feeds.system()?.get("allow_anonymous").yes();
                 Ok(Res::redirect(if feeds { "/feeds" } else { "/library" }))
             }
             "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
@@ -119,10 +116,6 @@ impl Server {
             "settings" => settings::serve(req, me),
             "reading" if req.is_post() => reading::save(req, me.ok_or(Status(403))?),
             "reading.css" | "marks.js" => http::asset(req, &feeds::web::SHARED).ok_or(Status(404).into()),
-            // Addresses of the old programs.
-            "login" => Ok(Res::redirect("/sign-in")),
-            "logout" => Ok(Res::redirect("/")),
-            "register" => Ok(Res::redirect("/sign-up")),
             _ => self.books.pages(req, me),
         }
     }
@@ -166,12 +159,12 @@ impl Server {
         if !self.accounts.is_free(name, 0)? {
             return Ok(Err("There is an account of that name already.".into()));
         }
-        let user = match self.books.newcomer(name, mail, word, admin)? {
-            Ok(user) => user,
+        let books = match self.books.newcomer(name, mail, word, admin)? {
+            Ok(books) => books,
             Err(why) => return Ok(Err(why)),
         };
-        let feeds = feeds::web::add(name, word)?;
-        self.accounts.add(name, admin, Some(user), feeds.as_deref()).map(Ok)
+        let feeds = feeds::web::add(name)?;
+        self.accounts.add(name, word, admin, books, &feeds).map(Ok)
     }
 }
 
@@ -198,9 +191,9 @@ fn run(args: &[String]) -> Result<()> {
     let sync = Sync::load(&own)?;
     let books = books::Books::load(&data.join("library"), &data.join("books"), &data.join("cache"), &own)?;
     let feeds = feeds::start(&data.join("feeds"))?;
-    let accounts = Accounts::load(data, &books, feeds)?;
+    let accounts = Accounts::load(data)?;
     let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds, sync });
-    // What the old programs or a Kobo wrote while nobody told the other devices.
+    // What a Kobo wrote while nobody told the other devices.
     for me in app.accounts.all()? {
         app.sync.apply(&me, &app.books.news(&me, None)?)?;
     }

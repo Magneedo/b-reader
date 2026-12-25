@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use rusqlite::types::Value;
 use serde_json::json;
 
-use super::library::{self, Column, GROUPS, Group, plain};
+use super::library::{self, FINISHED, GROUPS, Group, plain};
 use super::pages::{Look, page, title};
 use super::{Books, Me, languages, shelves};
 use crate::add;
@@ -37,14 +37,14 @@ impl Asked {
         self.args.push((name, value));
     }
 
-    pub fn read(look: &Look, me: &Me, columns: &[Column]) -> Result<Asked> {
+    pub fn read(look: &Look, me: &Me) -> Result<Asked> {
         let mut asked = Asked { filter: "1".into(), args: vec![], archived: false };
         let get = |name: &str| Some(look.get(name)).filter(|v| !v.is_empty()).map(str::to_string);
         if let Some(q) = get("q") {
             asked.archived = true;
             match library::words(&q) {
                 Some(words) => {
-                    asked.filter = library::found(columns);
+                    asked.filter = library::found();
                     asked.args.push((":words".into(), Value::Text(words)));
                 }
                 None => asked.filter = "0".into(),
@@ -65,9 +65,9 @@ impl Asked {
         let more = match look.get("show") {
             "" => String::new(),
             _ if guest => bail!(Status(403)),
-            "finished" => library::finished(me),
-            "reading" => format!("{} AND NOT {}", library::has("place"), library::finished(me)),
-            "unread" => format!("NOT {} AND NOT {}", library::has("place"), library::finished(me)),
+            "finished" => FINISHED.into(),
+            "reading" => format!("{} AND NOT {FINISHED}", library::has("place")),
+            "unread" => format!("NOT {} AND NOT {FINISHED}", library::has("place")),
             "favorites" => library::has("favorite"),
             "downloaded" => "b.id IN (SELECT book_id FROM downloads WHERE user_id = :me)".into(),
             "archived" => {
@@ -111,8 +111,8 @@ impl Asked {
             }
         }
         match get("read_status").as_deref() {
-            Some("True") => asked.filter += &format!(" AND {}", library::finished(me)),
-            Some("False") => asked.filter += &format!(" AND NOT {}", library::finished(me)),
+            Some("True") => asked.filter += &format!(" AND {FINISHED}"),
+            Some("False") => asked.filter += &format!(" AND NOT {FINISHED}"),
             _ => {}
         }
         for (field, _) in LISTS {
@@ -169,50 +169,12 @@ impl Asked {
                 }
             }
         }
-        for c in columns {
-            let (name, from) = (format!("column_{}", c.id), c.source());
-            let has = |what: &str| format!("EXISTS (SELECT 1 FROM {from} c WHERE c.book = b.id AND {what})");
-            match c.kind.as_str() {
-                "datetime" | "int" | "float" => {
-                    for (end, sign) in [("from", ">="), ("to", "<=")] {
-                        let Some(v) = get(&format!("{name}_{end}")) else { continue };
-                        match c.kind.as_str() {
-                            "datetime" => {
-                                asked.put(&has(&format!("substr(c.value, 1, 10) {sign} :v")), Value::Text(v))
-                            }
-                            _ => {
-                                if let Ok(n) = v.parse() {
-                                    asked.put(&has(&format!("c.value {sign} :v")), Value::Real(n));
-                                }
-                            }
-                        }
-                    }
-                }
-                "bool" => match get(&name).as_deref() {
-                    Some("none") => asked.filter += &format!(" AND NOT {}", has("c.value NOT NULL")),
-                    Some(v @ ("0" | "1")) => {
-                        asked.filter += &format!(" AND {}", has(&format!("(c.value <> 0) = {v}")));
-                    }
-                    _ => {}
-                },
-                "rating" => {
-                    if let Some(n) = get(&name).and_then(|n| n.parse::<f64>().ok()) {
-                        asked.put(&has("c.value = :v"), Value::Real(n * 2.0));
-                    }
-                }
-                _ => {
-                    if let Some(t) = get(&name) {
-                        asked.put(&has("instr(plain(c.value), :v)"), text(t));
-                    }
-                }
-            }
-        }
         Ok(asked)
     }
 }
 
 /// The names of all fields one can search by, with their words.
-pub fn words(me: &Me, columns: &[Column]) -> Vec<(String, String)> {
+pub fn words(me: &Me) -> Vec<(String, String)> {
     let mut all: Vec<(String, String)> = [
         ("title", "Title"),
         ("authors", "Author"),
@@ -232,15 +194,6 @@ pub fn words(me: &Me, columns: &[Column]) -> Vec<(String, String)> {
     if !me.user.guest() {
         all.push(("read_status".into(), "Finished".into()));
     }
-    for c in columns {
-        match c.kind.as_str() {
-            "datetime" | "int" | "float" => {
-                all.push((format!("column_{}_from", c.id), format!("{}, from", c.name)));
-                all.push((format!("column_{}_to", c.id), format!("{}, to", c.name)));
-            }
-            _ => all.push((format!("column_{}", c.id), c.name.clone())),
-        }
-    }
     all
 }
 
@@ -248,23 +201,17 @@ impl Books {
     /// The form; what was asked before is still in it.
     pub fn fields(&self, req: &Req, me: &Me) -> Result<Res> {
         let look = Look::of(req);
-        let columns = library::shown_columns(&*self.db()?, me)?;
         let mut out = title("Search by fields", "") + "<form action=\"/library\"><div class=\"fields\">";
         let mut plain = look.clone();
         let stars: Vec<(String, String)> =
             (1..=5).map(|n| (n.to_string(), format!("{n} star{}", if n == 1 { "" } else { "s" }))).collect();
         let pairs = |all: &[(&str, &str)]| all.iter().map(|(v, w)| (v.to_string(), w.to_string())).collect();
-        for (name, words) in self::words(me, &columns) {
+        for (name, words) in self::words(me) {
             plain.0.retain(|a| a.0 != name);
-            let column = name.strip_prefix("column_").and_then(|n| n.split('_').next());
-            let column = columns.iter().find(|c| Some(c.id.to_string().as_str()) == column);
             let list = name.strip_prefix("without_").unwrap_or(&name);
-            let mut choices: Vec<(String, String)> = match (column.map(|c| c.kind.as_str()), &*name) {
-                (Some("rating"), _) | (_, "rating_from" | "rating_to") => stars.clone(),
-                (Some("bool"), _) => pairs(&[("1", "Yes"), ("0", "No"), ("none", "Not set")]),
-                (_, "read_status") => pairs(&[("True", "Yes"), ("False", "No")]),
-                (Some("enumeration"), _) => column
-                    .map_or(vec![], |c| pairs(&c.choices().into_iter().map(|v| (v, v)).collect::<Vec<_>>())),
+            let mut choices: Vec<(String, String)> = match &*name {
+                "rating_from" | "rating_to" => stars.clone(),
+                "read_status" => pairs(&[("True", "Yes"), ("False", "No")]),
                 _ => vec![],
             };
             if !choices.is_empty() {
@@ -272,12 +219,11 @@ impl Books {
                 out += &select(&name, &words, look.get(&name), &choices);
                 continue;
             }
-            let more = match (column.map(|c| c.kind.as_str()), list) {
-                (Some("datetime"), _) | (_, "publishstart" | "publishend") => " type=\"date\"".into(),
-                (Some("int" | "float"), _) => " inputmode=\"decimal\"".into(),
-                (_, "authors") => " data-names=\"authors\"".into(),
-                (_, "publisher") => " data-names=\"publishers\"".into(),
-                (_, l) if LISTS.iter().any(|x| x.0 == l) => format!(" data-names=\"{l}\" data-many"),
+            let more = match list {
+                "publishstart" | "publishend" => " type=\"date\"".into(),
+                "authors" => " data-names=\"authors\"".into(),
+                "publisher" => " data-names=\"publishers\"".into(),
+                l if LISTS.iter().any(|x| x.0 == l) => format!(" data-names=\"{l}\" data-many"),
                 _ => String::new(),
             };
             out += &field(&name, &words, look.get(&name), &more);
@@ -303,13 +249,6 @@ impl Books {
             other => other,
         };
         let mut names: Vec<String> = match key {
-            // One of the owner's columns.
-            _ if key.starts_with("custom_column_") => {
-                let all = library::shown_columns(&db, me)?;
-                let c = all.iter().find(|c| c.linked && key[14..] == c.id.to_string()).ok_or(Status(404))?;
-                let sql = format!("SELECT DISTINCT CAST(value AS TEXT) FROM custom_column_{}", c.id);
-                library::rows(&db, &sql, me, &[], |r| r.get(0))?
-            }
             "shelves" => shelves::all(&db, me)?.into_iter().map(|s| s.name).collect(),
             // While editing a language may be new to the library.
             "language" if me.user.may(super::people::EDIT) => {

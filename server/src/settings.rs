@@ -6,7 +6,7 @@ use crate::accounts::Me;
 use crate::books::people::{ADMIN, PASSWORD, User};
 use crate::html::esc;
 use crate::http::{Form, Req, Res, Status};
-use crate::web::{self, At, act, check, field, icon, icon_link, said, select, wrong};
+use crate::web::{self, At, act, check, field, icon, icon_link, said, wrong};
 use crate::{add, feeds, server, time};
 
 /// The most a form here may send.
@@ -44,10 +44,7 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
             app.accounts.end(me, key)?;
             Ok(said("/settings#devices", "Signed out."))
         }
-        ["kobo", what] if post => {
-            let user = me.books.ok_or(Status(404))?;
-            Ok(said("/settings#kobo", app.books.tie(user, what)?))
-        }
+        ["kobo", what] if post => Ok(said("/settings#kobo", app.books.tie(me.books, what)?)),
         ["corners", what @ ("rounded" | "square")] if post => {
             app.accounts.remember(me, "square", *what == "square")?;
             Ok(Res::redirect("/settings#look"))
@@ -72,10 +69,9 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
                 id => account(req, me, id.parse().map_err(|_| Status(404))?),
             }
         }
-        ["accounts", id, what @ ("join" | "delete")] if post => {
+        ["accounts", id, "delete"] if post => {
             admin()?;
-            let id = id.parse().map_err(|_| Status(404))?;
-            if *what == "join" { join(req, id) } else { delete(me, id) }
+            delete(me, id.parse().map_err(|_| Status(404))?)
         }
         ["library"] => {
             admin()?;
@@ -117,8 +113,7 @@ fn day(at: i64) -> String {
 /// The settings of the account that asks.
 fn own(req: &mut Req, me: &Me) -> Result<Res> {
     let app = server();
-    let mut user = me.books.map_or(Ok(None), |id| app.books.user(Some(id)))?;
-    let may = |u: &Option<User>| u.as_ref().is_none_or(|u| u.may(PASSWORD) || u.may(ADMIN));
+    let mut user = app.books.user(me.books)?.ok_or(Status(404))?;
     let mut trouble = String::new();
     if req.is_post() {
         let form = req.form(MOST, None)?;
@@ -133,11 +128,8 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
         esc(&me.name),
         act("/sign-out", "", "", "Sign out", "")
     );
-    if let Some(user) = &user {
-        out +=
-            &field("email", "Mail address", &user.email, " type=\"email\" multiple autocomplete=\"email\"");
-    }
-    if may(&user) {
+    out += &field("email", "Mail address", &user.email, " type=\"email\" multiple autocomplete=\"email\"");
+    if user.may(PASSWORD) || user.may(ADMIN) {
         out += "<div class=\"fields\">";
         out += &field(
             "current",
@@ -148,10 +140,8 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
         out += &field("password", "New password", "", " type=\"password\" autocomplete=\"new-password\"");
         out += "</div>";
     }
-    if let Some(user) = &user {
-        out += "<h3>Books</h3>";
-        out += &app.books.form(user, true)?;
-    }
+    out += "<h3>Books</h3>";
+    out += &app.books.form(&user, true)?;
     out += "<button class=\"main\">Save</button></form></section>";
 
     out += "<section class=\"box\" id=\"devices\"><h2>Devices and sign-ins</h2><ul class=\"rows\">";
@@ -193,9 +183,7 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
         )
     );
 
-    if let Some(id) = me.books {
-        out += &app.books.kobo_box(req, id)?;
-    }
+    out += &app.books.kobo_box(req, me.books)?;
     out += &feeds::web::section(me)?;
     let origin = esc(&req.origin()).to_string();
     add!(
@@ -241,11 +229,11 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
 }
 
 /// Takes over the own account's form; gives what is wrong.
-fn keep(req: &Req, me: &Me, user: &mut Option<User>, form: &Form) -> Result<String> {
+fn keep(req: &Req, me: &Me, user: &mut User, form: &Form) -> Result<String> {
     let app = server();
     let new = form.get("password");
     if !new.is_empty() {
-        if user.as_ref().is_some_and(|u| !u.may(PASSWORD) && !u.may(ADMIN)) {
+        if !user.may(PASSWORD) && !user.may(ADMIN) {
             bail!(Status(403));
         }
         if app.accounts.check(req, &me.name, form.get("current"))?.is_none_or(|m| m.id != me.id) {
@@ -255,9 +243,7 @@ fn keep(req: &Req, me: &Me, user: &mut Option<User>, form: &Form) -> Result<Stri
             return Ok(why);
         }
     }
-    if let Some(user) = user
-        && let Some(why) = app.books.take(user, form, true)?
-    {
+    if let Some(why) = app.books.take(user, form, true)? {
         return Ok(why);
     }
     if !new.is_empty() {
@@ -277,21 +263,12 @@ fn accounts(me: &Me) -> Result<Res> {
         icon_link("/settings/accounts/new", "add", "New account")
     );
     for a in app.accounts.all()? {
-        let mut what = vec![];
-        if a.admin {
-            what.push("administrator");
-        }
-        match (&a.books, &a.feeds) {
-            (Some(_), None) => what.push("only books"),
-            (None, Some(_)) => what.push("only feeds"),
-            _ => {}
-        }
         add!(
             out,
             "<li><a class=\"line\" href=\"/settings/accounts/{}\">{}</a><small>{}</small></li>",
             a.id,
             esc(&a.name),
-            what.join(" · ")
+            if a.admin { "administrator" } else { "" }
         );
     }
     let open = if app.books.settings().anonymous { "may look at books" } else { "have to sign in" };
@@ -333,13 +310,13 @@ fn new_account(req: &mut Req, me: &Me) -> Result<Res> {
 fn account(req: &mut Req, me: &Me, id: i64) -> Result<Res> {
     let app = server();
     let mut it = app.accounts.get(id)?.ok_or(Status(404))?;
-    let mut user = it.books.map_or(Ok(None), |id| app.books.user(Some(id)))?;
+    let mut user = app.books.user(it.books)?.ok_or(Status(404))?;
     let mut trouble = String::new();
     if req.is_post() {
         let form = req.form(MOST, None)?;
         let (name, new) = (form.get("name").trim().to_string(), form.get("password"));
         let others = app.accounts.all()?.iter().any(|a| a.id != id && a.admin);
-        let admin = if user.is_some() { form.has("admin_role") } else { form.has("admin") };
+        let admin = form.has("admin_role");
         trouble = if name.is_empty() || name.chars().count() > 64 || !app.accounts.is_free(&name, id)? {
             "That name does not work: it is empty, too long or taken.".into()
         } else if it.admin && !admin && !others {
@@ -347,10 +324,7 @@ fn account(req: &mut Req, me: &Me, id: i64) -> Result<Res> {
         } else if let Some(why) = app.books.good(new).err().filter(|_| !new.is_empty()) {
             why
         } else {
-            match &mut user {
-                Some(user) => app.books.take(user, &form, false)?.unwrap_or_default(),
-                None => String::new(),
-            }
+            app.books.take(&mut user, &form, false)?.unwrap_or_default()
         };
         if trouble.is_empty() {
             (it.name, it.admin) = (name, admin);
@@ -370,30 +344,10 @@ fn account(req: &mut Req, me: &Me, id: i64) -> Result<Res> {
         &it.name,
         " maxlength=\"64\" autocomplete=\"off\" autocapitalize=\"none\" required",
     );
-    if let Some(user) = &user {
-        out += &field("email", "Mail address", &user.email, " type=\"email\" multiple autocomplete=\"off\"");
-    }
+    out += &field("email", "Mail address", &user.email, " type=\"email\" multiple autocomplete=\"off\"");
     out += &field("password", "New password", "", " type=\"password\" autocomplete=\"new-password\"");
-    match &user {
-        Some(user) => out += &app.books.form(user, false)?,
-        None => out += &check("admin", "Administer everything", it.admin),
-    }
+    out += &app.books.form(&user, false)?;
     out += "<button class=\"main\">Save</button></form>";
-    let lacks = |a: &Me| {
-        a.id != id && a.books.is_some() != it.books.is_some() && a.feeds.is_some() != it.feeds.is_some()
-    };
-    let others: Vec<_> =
-        app.accounts.all()?.iter().filter(|a| lacks(a)).map(|a| (a.id.to_string(), a.name.clone())).collect();
-    if !others.is_empty() {
-        let side = if it.books.is_some() { "feeds" } else { "books" };
-        add!(
-            out,
-            "<form method=\"post\" action=\"/settings/accounts/{id}/join\" class=\"box\" data-ask=\"Make these two accounts one?\">\
-             <h2>Join with another account</h2><p>This account has no {side}. It can take over those of one that has nothing else.</p>{}\
-             <button>Join</button></form>",
-            select("from", "Account", "", &others)
-        );
-    }
     if id != me.id {
         let ask = format!("Delete {} with all shelves, reading positions and feeds?", it.name);
         out += &act(&format!("/settings/accounts/{id}/delete"), "danger", "delete", "Delete account", &ask);
@@ -422,24 +376,11 @@ fn guest(req: &mut Req, me: &Me) -> Result<Res> {
     Ok(page(me, "Visitors", &(out + "<button class=\"main\">Save</button></form>")))
 }
 
-fn join(req: &mut Req, id: i64) -> Result<Res> {
-    let app = server();
-    let form = req.form(MOST, None)?;
-    let get = |id: i64| -> Result<Me> { Ok(app.accounts.get(id)?.ok_or(Status(404))?) };
-    let (to, from) = (get(id)?, get(form.get("from").parse().map_err(|_| Status(400))?)?);
-    app.accounts.join(&to, &from)?;
-    Ok(said(format!("/settings/accounts/{id}"), "They are one account now."))
-}
-
 fn delete(me: &Me, id: i64) -> Result<Res> {
     let app = server();
     let it = app.accounts.get(id)?.filter(|a| a.id != me.id).ok_or(Status(403))?;
-    if let Some(name) = &it.feeds {
-        feeds::web::remove(name)?;
-    }
-    if let Some(user) = it.books {
-        app.books.delete_user(user)?;
-    }
+    feeds::web::remove(&it.feeds)?;
+    app.books.delete_user(it.books)?;
     app.accounts.remove(id)?;
     Ok(said("/settings/accounts", &format!("The account {} is gone.", it.name)))
 }

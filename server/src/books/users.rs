@@ -1,4 +1,4 @@
-//! Logging in and out, the own profile, accounts for others, and the key that
+//! What the library knows about people: rights, what they see, and the key that
 //! ties a Kobo to an account.
 
 use std::sync::Arc;
@@ -33,7 +33,7 @@ impl Books {
         if admin {
             user.role = ROLES.iter().fold(0, |all, r| all | r.0);
         }
-        if let Some(why) = self.password(&mut user, word)? {
+        if let Err(why) = self.good(word) {
             return Ok(Err(why));
         }
         let db = self.db()?;
@@ -44,23 +44,14 @@ impl Books {
         Ok(Ok(user.id))
     }
 
-    /// Sets a new password, or says what is wrong with it.
-    fn password(&self, user: &mut User, new: &str) -> Result<Option<String>> {
-        if let Err(wrong) = people::acceptable(&self.settings(), new) {
-            return Ok(Some(wrong));
-        }
-        user.password = people::hashed(new)?;
-        Ok(None)
-    }
-
-    /// Sets a password if it is a good one, or says why it is not.
+    /// Whether a password is a good one, or why it is not.
     pub fn good(&self, word: &str) -> Result<(), String> {
         people::acceptable(&self.settings(), word)
     }
 
-    /// The user behind an account, or a new one as the settings want it.
-    pub fn user(&self, id: Option<i64>) -> Result<Option<User>> {
-        id.map_or(Ok(Some(fresh(&self.settings()))), |id| people::user(&*self.db()?, id))
+    /// The user behind an account.
+    pub fn user(&self, id: i64) -> Result<Option<User>> {
+        people::user(&*self.db()?, id)
     }
 
     /// The guest, whether visitors are let in or not.
@@ -87,12 +78,8 @@ impl Books {
             "bookmark",
             "downloads",
             "remote_auth_token",
-            "user_session",
         ] {
-            // Calibre-Web makes the last one itself, when it needs it.
-            if db.table_exists(None, table)? {
-                db.execute(&format!("DELETE FROM {table} WHERE user_id = ?"), [id])?;
-            }
+            db.execute(&format!("DELETE FROM {table} WHERE user_id = ?"), [id])?;
         }
         db.execute("DELETE FROM user WHERE id = ?", [id])?;
         db.commit()?;
@@ -133,12 +120,9 @@ impl Books {
                     return Ok(Some("Somebody has to stay administrator.".into()));
                 }
             }
-            for (name, to) in [
-                ("denied_tags", &mut user.denied_tags),
-                ("allowed_tags", &mut user.allowed_tags),
-                ("denied_values", &mut user.denied_values),
-                ("allowed_values", &mut user.allowed_values),
-            ] {
+            for (name, to) in
+                [("denied_tags", &mut user.denied_tags), ("allowed_tags", &mut user.allowed_tags)]
+            {
                 if form.has(name) {
                     *to = names(form.get(name));
                 }
@@ -181,14 +165,6 @@ impl Books {
             let many = " data-names=\"tags\" data-many";
             out += &field("allowed_tags", "Only books with one of these tags", &user.allowed_tags, many);
             out += &field("denied_tags", "No books with one of these tags", &user.denied_tags, many);
-            if set.limited.is_some() {
-                let name = library::columns(&db, &me)?.into_iter().find(|c| c.id == set.restricted_column);
-                let name = name.map(|c| c.name).unwrap_or_default();
-                let words = format!("Only books with one of these values in “{name}”");
-                out += &field("allowed_values", &words, &user.allowed_values, "");
-                let words = format!("No books with one of these values in “{name}”");
-                out += &field("denied_values", &words, &user.denied_values, "");
-            }
             out += "</div>";
         }
         out += "<input type=\"hidden\" name=\"lists\" value=\"1\"><details><summary>Lists in the OPDS catalogue</summary><div class=\"checks\">";
@@ -254,14 +230,12 @@ fn fresh(set: &Settings) -> User {
         language: if set.language.is_empty() { "all".into() } else { set.language.clone() },
         denied_tags: set.denied_tags.clone(),
         allowed_tags: set.allowed_tags.clone(),
-        denied_values: set.denied_values.clone(),
-        allowed_values: set.allowed_values.clone(),
         views: serde_json::json!({}),
         ..User::default()
     }
 }
 
-/// "a, b,,a" → "a,b", as the old program keeps lists.
+/// "a, b,,a" → "a,b", as lists are kept.
 pub fn names(text: &str) -> String {
     let mut all: Vec<&str> = vec![];
     for n in text.split(',').map(str::trim).filter(|n| !n.is_empty()) {
@@ -293,26 +267,22 @@ fn save(db: &Connection, u: &mut User) -> Result<Option<String>> {
     }
     if u.id == 0 {
         db.execute(
-            "INSERT INTO user (name, email, password, kindle_mail, locale, view_settings) VALUES (?, ?, ?, '', 'en', '{}')",
-            params![u.name, mail_of(u), u.password],
+            "INSERT INTO user (name, email, view_settings) VALUES (?, ?, '{}')",
+            params![u.name, mail_of(u)],
         )?;
         u.id = db.last_insert_rowid();
     }
     db.execute(
-        "UPDATE user SET name = ?, email = ?, role = ?, password = ?, sidebar_view = ?, default_language = ?,
-             denied_tags = ?, allowed_tags = ?, denied_column_value = ?, allowed_column_value = ?,
-             kobo_only_shelves_sync = ? WHERE id = ?",
+        "UPDATE user SET name = ?, email = ?, role = ?, sidebar_view = ?, default_language = ?,
+             denied_tags = ?, allowed_tags = ?, kobo_only_shelves_sync = ? WHERE id = ?",
         params![
             u.name,
             mail_of(u),
             u.role,
-            u.password,
             u.sees,
             u.language,
             u.denied_tags,
             u.allowed_tags,
-            u.denied_values,
-            u.allowed_values,
             u.only_shelves,
             u.id
         ],

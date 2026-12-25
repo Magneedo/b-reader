@@ -148,7 +148,7 @@ pub fn act(here: &Here, req: &mut Req, path: &[&str]) -> Result<Res> {
         ["word"] => {
             let form = form(req)?;
             let word = form.get("password");
-            let words = match place::app_word(here.app, user, word) {
+            let words = match place::app_word(user, word) {
                 Ok(()) if word.is_empty() => "Apps need a token now.",
                 Ok(()) => "Saved.",
                 Err(e) if e.downcast_ref::<Status>().is_some() => {
@@ -176,7 +176,7 @@ fn forget(here: &Here, id: i64) -> Result<()> {
     let db = here.site.user.db();
     db.execute("UPDATE feed SET lastUpdate=0 WHERE id=?", [id])?;
     let mut feed = store::feed_by_id(&db, id)?.ok_or(Status(404))?;
-    feed.attrs.put("SimplePieHash", Val::Null);
+    feed.attrs.put("bodyHash", Val::Null);
     store::save_feed(&db, &mut feed)
 }
 
@@ -411,7 +411,7 @@ fn kept_rules(form: &Form) -> Val {
     let count = |name: &str| form.get(name).trim().parse::<i64>().ok().filter(|n| *n > 0);
     let period = form.get("keep_period");
     let length = period.len() < 20 && period.starts_with('P') && period.is_ascii();
-    // FreshRSS writes false for no limit.
+    // False is no limit.
     let or_not = |v: Option<i64>| v.map_or(Val::from(false), Val::from);
     Val::from([
         ("keep_period", if length { period.into() } else { Val::from(false) }),
@@ -953,7 +953,7 @@ fn search(here: &Here, req: &Req, n: Option<usize>) -> Result<Res> {
     out += &field("description", "Description for others", &plain(q.get("description").str()), "");
     let token = q.get("token").str();
     if let Some(n) = n.filter(|_| !token.is_empty()) {
-        let base = format!("{}/api/query.php?user={}&t={token}&f=", req.origin(), here.site.user.name);
+        let base = format!("{}/api/query?user={}&t={token}&f=", req.origin(), here.site.user.name);
         let mut to = |on: bool, all: &[(&str, &str)]| {
             for (format, words) in all.iter().filter(|_| on) {
                 let url = esc(&format!("{base}{format}")).to_string();
@@ -1005,10 +1005,6 @@ fn keep_search(here: &Here, n: &str, form: &Form) -> Result<Res> {
     if shared && (q.get("token").is_null() || form.has("new_token")) {
         q.put("token", util::token(40));
     }
-    // The address FreshRSS opens for it.
-    let args = ["get", "order", "search", "state"].map(|n| (n, plain(&q.get(n).text())));
-    let args = args.iter().filter(|a| !a.1.is_empty()).map(|a| (a.0, a.1.as_str()));
-    q.put("url", format!("./?{}", util::query(args)));
     let at = n.unwrap_or(here.site.conf.get("queries").items().count());
     change_list(here, |all| match all.get_mut(at) {
         Some(one) => *one = q,

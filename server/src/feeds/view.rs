@@ -12,9 +12,8 @@ use crate::time;
 
 pub struct View {
     pub of: Of,
-    /// Name and description as they are stored; empty for the usual view.
+    /// The name as it is stored; empty for the usual view.
     pub name: String,
-    pub about: String,
     pub unread: i64,
     pub state: i64,
     pub search: String,
@@ -99,26 +98,26 @@ impl View {
         let Some(of) = Of::parse(if get.is_empty() { "a" } else { get }) else { bail!(Status(404)) };
         let main = unread(tree, store::MAIN);
         let mut usual = &Val::Null;
-        let (name, about, unread) = match of {
+        let (name, unread) = match of {
             Of::Category(id) => {
                 let Some(c) = tree.iter().find(|c| c.id == id) else { bail!(Status(404)) };
                 usual = &c.attrs;
-                (c.name.clone(), String::new(), unread(std::slice::from_ref(c), store::ALONE))
+                (c.name.clone(), unread(std::slice::from_ref(c), store::ALONE))
             }
             Of::Feed(id) => {
                 let Some((_, f)) = find(tree, id) else { bail!(Status(404)) };
                 usual = &f.attrs;
-                (f.title().to_string(), f.about.clone(), f.unread)
+                (f.title().to_string(), f.unread)
             }
             Of::Label(id) => {
                 let Some(l) = labels.iter().find(|l| l.id == id) else { bail!(Status(404)) };
-                (l.name.clone(), String::new(), l.unread)
+                (l.name.clone(), l.unread)
             }
-            Of::AnyLabel => ("Labels".into(), String::new(), labels.iter().map(|l| l.unread).sum()),
-            Of::Star => ("Favourites".into(), String::new(), main),
-            Of::Important => ("Important".into(), String::new(), unread(tree, store::IMPORTANT)),
-            Of::Every => ("All, hidden ones too".into(), String::new(), main),
-            _ => (String::new(), String::new(), main),
+            Of::AnyLabel => ("Labels".into(), labels.iter().map(|l| l.unread).sum()),
+            Of::Star => ("Favourites".into(), main),
+            Of::Important => ("Important".into(), unread(tree, store::IMPORTANT)),
+            Of::Every => ("All, hidden ones too".into(), main),
+            _ => (String::new(), main),
         };
         let text = |name: &str| conf.get(name).str();
         let (chosen, both) = (!args.get("state").is_empty(), store::READ | store::UNREAD);
@@ -160,7 +159,6 @@ impl View {
         Ok(View {
             of,
             name,
-            about,
             unread,
             state,
             query: self::search(site, &search, !site.stranger)?,

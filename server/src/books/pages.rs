@@ -4,7 +4,7 @@
 use anyhow::Result;
 use rusqlite::ToSql;
 
-use super::library::{self, Book, Column, GROUPS, Group, What, written};
+use super::library::{self, Book, GROUPS, Group, What};
 use super::people::{DOWNLOAD, EDIT, UPLOAD, VIEW};
 use super::reader::readable;
 use super::search::Asked;
@@ -149,40 +149,6 @@ fn best(me: &Me, b: &Book) -> bool {
     me.user.may(VIEW) && b.formats.iter().any(|f| readable(&f.kind).is_some())
 }
 
-/// Where addresses of Calibre-Web are now.
-pub fn moved(req: &Req, path: &[&str]) -> Option<String> {
-    let number = |id: &str| id.parse::<i64>().ok();
-    let same = || if req.query.is_empty() { String::new() } else { format!("?{}", req.query) };
-    Some(match path {
-        ["book", id] => format!("/library/book/{}", number(id)?),
-        ["admin", "book", id, ..] => format!("/library/book/{}/edit", number(id)?),
-        ["shelf"] => "/library/shelves".into(),
-        ["shelf" | "simpleshelf", id, ..] => match number(id) {
-            Some(id) => format!("/library?shelf={id}"),
-            None => "/library/shelves".into(),
-        },
-        ["search", ..] => format!("/library?q={}", util::encode(&req.arg("query").unwrap_or_default())),
-        ["advsearch"] => format!("/library/fields{}", same()),
-        ["advsearch", ..] => format!("/library{}", same()),
-        ["me" | "admin" | "stats" | "tasks", ..] => "/settings".into(),
-        ["upload"] => "/library/add".into(),
-        ["page" | "newest" | "table", ..] => "/library".into(),
-        ["hot", ..] => "/library?sort=popular".into(),
-        ["rated", ..] => "/library?sort=rating".into(),
-        ["discover", ..] => "/library?sort=random".into(),
-        ["read"] | ["read", "stored", ..] => "/library?show=finished".into(),
-        ["unread", ..] => "/library?show=unread".into(),
-        ["archived", ..] => "/library?show=archived".into(),
-        ["download", "stored", ..] => "/library?show=downloaded".into(),
-        [kind] => format!("/library/by/{}", Group::of(kind)?.key),
-        [kind, _, id, ..] => {
-            let id = if *id == "none" { "-1" } else { id };
-            format!("/library?by_{}={}", Group::of(kind)?.key, util::encode(id))
-        }
-        _ => return None,
-    })
-}
-
 impl Books {
     /// The library with whatever its address asks for.
     pub fn list(&self, req: &Req, me: &Me) -> Result<Res> {
@@ -196,8 +162,7 @@ impl Books {
                 Some(shelf.ok_or(Status(404))?)
             }
         };
-        let columns = library::shown_columns(&db, me)?;
-        let asked = Asked::read(&look, me, &columns)?;
+        let asked = Asked::read(&look, me)?;
 
         // The order: from the address, or as chosen the last time.
         let kept = me.account.as_ref().map(|a| a.look("sort")).unwrap_or_default();
@@ -246,7 +211,7 @@ impl Books {
 
         let select = !look.get("select").is_empty() && !guest;
         let mut out = bar(me, &look, sort.0, guest);
-        let filters = self.filters(&db, me, &look, shelf.as_ref(), &columns)?;
+        let filters = self.filters(&db, me, &look, shelf.as_ref())?;
         let plain = filters.is_empty() && look.get("show").is_empty();
         out += &filters;
         if books.is_empty() {
@@ -277,7 +242,7 @@ impl Books {
         let Some(me) = &self.who(me)? else { return Ok(String::new()) };
         let look = Look(vec![("q".into(), words.into())]);
         let db = self.db()?;
-        let asked = Asked::read(&look, me, &library::shown_columns(&db, me)?)?;
+        let asked = Asked::read(&look, me)?;
         let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
         let what = What { filter: &asked.filter, args: &args, archived: true, ..What::default() };
         let total = library::count(&db, me, &what)?;
@@ -297,14 +262,7 @@ impl Books {
     }
 
     /// What narrows the list, each with a way to take it off.
-    fn filters(
-        &self,
-        db: &Db,
-        me: &Me,
-        look: &Look,
-        shelf: Option<&Shelf>,
-        columns: &[Column],
-    ) -> Result<String> {
+    fn filters(&self, db: &Db, me: &Me, look: &Look, shelf: Option<&Shelf>) -> Result<String> {
         let mut all: Vec<(String, String)> = vec![];
         for g in &GROUPS {
             let key = format!("by_{}", g.key);
@@ -318,7 +276,7 @@ impl Books {
             };
             all.push((key, name));
         }
-        for (name, words) in super::search::words(me, columns) {
+        for (name, words) in super::search::words(me) {
             let value = look.get(&name);
             if !value.is_empty() {
                 let value = match value {
@@ -569,12 +527,12 @@ impl Books {
         if !text.is_empty() {
             add!(out, "<div class=\"text\">{text}</div>");
         }
-        out += &self.facts(&db, me, &b)?;
+        out += &self.facts(&b)?;
         out += "</div></article>";
         Ok(page(me, &b.title, &out))
     }
 
-    fn facts(&self, db: &Db, me: &Me, b: &Book) -> Result<String> {
+    fn facts(&self, b: &Book) -> Result<String> {
         let mut out = String::from("<dl>");
         let mut fact = |name: &str, html: String| {
             if !html.is_empty() {
@@ -595,9 +553,6 @@ impl Books {
         let spoken: Vec<String> =
             b.languages.iter().map(|l| link("language", l, languages::name(l))).collect();
         fact("Language", spoken.join(", "));
-        for (c, all) in library::filled(db, me, library::shown_columns(db, me)?, b)? {
-            fact(&c.name, column(&c, &all));
-        }
         let known: Vec<String> = b.identifiers.iter().map(|(kind, value)| identifier(kind, value)).collect();
         fact("Identifiers", known.join(", "));
         let files: Vec<String> =
@@ -756,24 +711,6 @@ fn pager(page: i64, pages: i64, at: &dyn Fn(i64) -> String) -> String {
         );
     }
     out + "</nav>"
-}
-
-/// A custom column's values as HTML.
-fn column(c: &Column, values: &[rusqlite::types::Value]) -> String {
-    let all: Vec<String> = values
-        .iter()
-        .map(|v| match c.kind.as_str() {
-            "rating" => match v {
-                rusqlite::types::Value::Integer(n) if *n > 0 => stars(*n),
-                _ => String::new(),
-            },
-            "comments" => described(&written(c, v)),
-            "bool" => (if written(c, v) == "✓" { "Yes" } else { "No" }).into(),
-            _ => esc(&written(c, v)).to_string(),
-        })
-        .filter(|v| !v.is_empty())
-        .collect();
-    all.join(", ")
 }
 
 /// A description, which came from anywhere, as HTML that can do no harm.

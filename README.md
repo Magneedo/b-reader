@@ -8,9 +8,9 @@ A small, fast reader for feeds, books, PDFs and comics, on Linux, iPhone and iPa
 
 One program of about 9 MB that starts in a blink and draws its own window. It is written in Rust; on iOS a thin Swift shell puts it on the screen.
 
-- **Feeds** come from your [FreshRSS](https://freshrss.org) server. Articles are kept for reading offline, and what you read, star or rename there shows up everywhere else.
-- **Books** come from an OPDS catalog, such as [Calibre-Web](https://github.com/janeczku/calibre-web), or from files on your device.
-- **Highlights, notes, bookmarks and positions** stay on the device, or follow you to your other ones through a [B-Reader Server](#server). On Linux they can be written out as Markdown.
+- **Feeds** come from your [B-Reader Server](#server), or another one that speaks Google Reader's interface. Articles are kept for reading offline, and what you read, star or rename there shows up everywhere else.
+- **Books** come from the same server, from any other OPDS catalog, or from files on your device.
+- **Highlights, notes, bookmarks and positions** stay on the device, or follow you to your other ones through the server. On Linux they can be written out as Markdown.
 
 It reads EPUB, MOBI and AZW3 without DRM, FB2, HTML, Markdown, plain text, PDF and XPS. Comics can be CBZ, CBR, CB7, CBT or folders of pictures. Fixed-layout EPUBs keep their page layout, except for tables, turned text, letter spacing, line drawings, list bullets and WOFF fonts. Books with DRM, KFX and DjVu are unsupported.
 
@@ -38,7 +38,7 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 
 ## Use
 
-**Feeds.** Sign in with the final address of your FreshRSS server, user name and API password. FreshRSS has the password under Settings → Profile, and needs "Allow API access" turned on under Authentication. Open the menu of a feed to rename or move it, to unsubscribe, or to have the full text of its articles loaded from their pages.
+**Feeds.** Sign in to your B-Reader Server in Settings. For another server, enter its final address, your user name and the password it has for apps. Open the menu of a feed to rename or move it, to unsubscribe, or to have the full text of its articles loaded from their pages.
 
 **Library.** Enter the address of your OPDS catalog in Settings, or add files yourself. On Linux you can also pass them to the command: `b-reader book.epub`. On iOS, share or open a file with B-Reader; it keeps its own copy.
 
@@ -50,7 +50,7 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 
 ## Server
 
-`server/` has a server of your own for the same books and feeds: one program with a web reader, OPDS, Kobo sync and the interfaces of FreshRSS. It takes over the data of Calibre-Web and FreshRSS, or starts empty. See [its README](server/README.md). Sign in to it in Settings, and feeds, books, places, highlights and favorites are the same on every device. The apps do not need it, and work without any server.
+`server/` has a server of your own for the same books and feeds: one program with a web reader, OPDS, Kobo sync, and Google Reader's and Fever's interfaces for other apps. See [its README](server/README.md). Sign in to it in Settings, and feeds, books, places, highlights and favorites are the same on every device. The apps do not need it, and work without any server.
 
 ## Layout
 

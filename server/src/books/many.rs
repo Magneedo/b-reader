@@ -30,7 +30,7 @@ impl Books {
         let mut books: Vec<i64> = form.all("book").filter_map(|b| b.parse().ok()).collect();
         if form.has("all") {
             let db = self.db()?;
-            let asked = Asked::read(&look, me, &library::shown_columns(&db, me)?)?;
+            let asked = Asked::read(&look, me)?;
             let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
             let shelf = !look.get("shelf").is_empty();
             if shelf {

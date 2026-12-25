@@ -5,10 +5,9 @@ use std::io::Read;
 use std::os::unix::fs::FileExt;
 
 use anyhow::{Context, Result, bail};
-use rusqlite::types::Value;
 
 use super::edit::{self, Change, Staged};
-use super::library::{self, Book, Column, plain};
+use super::library::{self, Book, plain};
 use super::people::UPLOAD;
 use super::{Books, Me, extract, pictures};
 use crate::client::Call;
@@ -19,23 +18,12 @@ use crate::util::{self, Url};
 const PICTURE: usize = 24 << 20;
 
 impl Books {
-    /// A book with the columns people see.
-    pub fn details(&self, me: &Me, id: i64) -> Result<(Book, Vec<(Column, Vec<Value>)>)> {
-        let db = self.db()?;
-        let b = library::by_id(&db, me, id)?.ok_or(Status(404))?;
-        let columns = library::filled(&db, me, library::shown_columns(&db, me)?, &b)?;
-        Ok((b, columns))
+    pub fn details(&self, me: &Me, id: i64) -> Result<Book> {
+        Ok(library::by_id(&*self.db()?, me, id)?.ok_or(Status(404))?)
     }
 
     /// Writes what a form changed about a book.
-    pub fn save(
-        &self,
-        me: &Me,
-        b: &Book,
-        columns: &[(Column, Vec<Value>)],
-        shown: &[(String, String)],
-        form: &Form,
-    ) -> Result<()> {
+    pub fn save(&self, me: &Me, b: &Book, shown: &[(String, String)], form: &Form) -> Result<()> {
         // Only what is different counts, so that odd values nobody touched can
         // stay.
         let typed = |name: &str| {
@@ -43,8 +31,7 @@ impl Books {
             let old = &shown.iter().find(|s| s.0 == name)?.1;
             (new.trim() != old.trim()).then_some(new)
         };
-        let all: Vec<Column> = columns.iter().map(|c| c.0.clone()).collect();
-        let change = Change::read(&typed, &all).map_err(anyhow::Error::msg)?;
+        let change = Change::read(&typed).map_err(anyhow::Error::msg)?;
         let cover = self.chosen(me, form)?;
         let mut edit = self.edit()?;
         edit.change(b.id, &change)?;

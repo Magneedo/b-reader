@@ -77,7 +77,7 @@ pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
         filter += " AND id IN (SELECT CAST(substr(r.doc, 2) AS INTEGER) FROM search s
                     JOIN search_rows r ON r.id = s.rowid WHERE s.search MATCH ? AND r.doc GLOB 'b*')";
     }
-    // Calibre-Web names a series "Name [2]": by name, then by number.
+    // The server names a series "Name [2]": by name, then by number.
     let series =
         "series = '', rtrim(substr(series, 1, instr(series || ' [', ' [') - 1)) COLLATE NOCASE,
         CAST(substr(series, instr(series, ' [') + 2) AS REAL), title COLLATE NOCASE";

@@ -424,7 +424,7 @@ pub fn text(text: &str) -> String {
     out
 }
 
-/// Cuts white space the way the old programs do: no Unicode kinds of it.
+/// Cuts white space of the plain kinds, not those of Unicode.
 pub fn trim(text: &str) -> &str {
     text.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0b'])
 }
@@ -615,7 +615,7 @@ mod tests {
 
     const BASE: &str = "https://base.example/a/b?q#f";
 
-    /// What stands in databases was written by the old program, so these are its answers.
+    /// Articles in databases were cleaned this way, so it has to stay.
     #[test]
     fn cleans() {
         for (html, want) in [

@@ -12,10 +12,9 @@ All bodies are JSON. Every request but the first carries
 `POST /sync/sign-in` `{"name", "password", "device"}` →
 `{"token", "books", "feeds"}`
 
-`device` is what people will see in the list of their devices. `books` says
-whether the account has any, `feeds` what it is called in the Google Reader
-interface, or null when it has none there. An app keeps the
-token and forgets the password. The token is also accepted as the password for
+`device` is what people will see in the list of their devices. `books` is always
+true, `feeds` what the account is called in the Google Reader interface. An app
+keeps the token and forgets the password. The token is also accepted as the password for
 OPDS (Basic) and for Google Reader (`ClientLogin`). 401: wrong name or password,
 429: too many tries, wait ten minutes. A token that was taken back answers 401.
 
@@ -54,7 +53,7 @@ per account.
 
 | | |
 |---|---|
-| `doc` | `book:<uuid>` as in Calibre and OPDS, `file:<sha256>` for a file that is only on a device, `article:<number>`, the Google Reader id in decimal |
+| `doc` | `book:<uuid>` as in OPDS, `file:<sha256>` for a file that is only on a device, `article:<number>`, the Google Reader id in decimal |
 | `kind` | `place`, `mark`, `favorite`, `finished`, `opened` |
 | `id` | the mark, 1 to 64 of `A-Z a-z 0-9 - _`, chosen at random by the device that makes it; `""` for the other kinds |
 | `at` | when it happened, ms since 1970 |

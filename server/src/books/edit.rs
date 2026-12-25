@@ -1,6 +1,5 @@
 //! Changes to the library: what it says about a book, its files and its
-//! folder. All is written the way Calibre does it, so that Calibre can open the
-//! library at any time.
+//! folder.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -10,7 +9,7 @@ use anyhow::{Context, Result};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::library::{self, Book, Column, day, plain, stamp};
+use super::library::{self, Book, day, plain, stamp};
 use super::{Books, Db, Me, languages};
 use crate::{clean, util};
 
@@ -34,7 +33,6 @@ pub struct Change {
     pub published: Option<i64>,
     pub comment: Option<String>,
     pub identifiers: Option<Vec<(String, String)>>,
-    pub columns: Vec<(Column, Vec<Value>)>,
 }
 
 /// Changes that are made together or not at all: files that were moved go back
@@ -214,9 +212,6 @@ impl Edit<'_> {
                 any = true;
             }
         }
-        for (column, values) in &c.columns {
-            any |= fill(&self.db, column, id, values)?;
-        }
 
         if any || named {
             self.touch(id)?;
@@ -259,12 +254,10 @@ impl Edit<'_> {
         Ok(())
     }
 
-    /// Notes that a book is not what it was, for Kobos and for Calibre, which
-    /// then writes its own copy of the details.
+    /// Notes that a book is not what it was, for Kobos and apps.
     fn touch(&self, id: i64) -> Result<()> {
         self.db
             .execute("UPDATE books SET last_modified = ? WHERE id = ?", params![stamp(library::now()), id])?;
-        self.db.execute("INSERT OR IGNORE INTO metadata_dirtied (book) VALUES (?)", [id])?;
         Ok(())
     }
 
@@ -425,17 +418,8 @@ impl Edit<'_> {
         for key in ["author", "series", "category", "publisher", "language", "ratings"] {
             tie(&self.db, &tables(key), id, &[])?;
         }
-        let mut stmt =
-            self.db.prepare("SELECT id, normalized FROM custom_columns WHERE datatype <> 'composite'")?;
-        let columns: Vec<(i64, bool)> =
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        drop(stmt);
-        for (n, linked) in columns {
-            empty(&self.db, n, linked, id)?;
-        }
-        // Calibre's own trigger takes the rest of the library's tables along.
+        // The rest of the library's tables follows by itself.
         self.db.execute("DELETE FROM books WHERE id = ?", [id])?;
-        self.db.execute("DELETE FROM metadata_dirtied WHERE book = ?", [id])?;
         for table in ["book_shelf_link", "book_read_link", "downloads"] {
             self.db.execute(&format!("DELETE FROM main.{table} WHERE book_id = ?"), [id])?;
         }
@@ -484,11 +468,6 @@ fn tables(key: &str) -> Tables {
     Tables { names: names.into(), name, link: link.into(), to }
 }
 
-fn own_tables(column: i64) -> Tables {
-    let (names, link) = (format!("custom_column_{column}"), format!("books_custom_column_{column}_link"));
-    Tables { names, name: "value", link, to: "value" }
-}
-
 /// The entry with this name, or else one that differs only in capitals.
 fn alike(db: &Connection, names: &str, name: &str, value: &Value) -> Result<Option<(i64, Value)>> {
     let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
@@ -521,12 +500,6 @@ fn tie(db: &Connection, t: &Tables, book: i64, new: &[Value]) -> Result<bool> {
             Some((id, known)) => {
                 if known != *value {
                     db.execute(&format!("UPDATE {names} SET {name} = ? WHERE id = ?"), params![value, id])?;
-                    db.execute(
-                        &format!(
-                            "INSERT OR IGNORE INTO metadata_dirtied (book) SELECT book FROM {link} WHERE {to} = ?"
-                        ),
-                        [id],
-                    )?;
                 }
                 id
             }
@@ -553,42 +526,6 @@ fn tie(db: &Connection, t: &Tables, book: i64, new: &[Value]) -> Result<bool> {
         db.execute(&sql, [id])?;
     }
     Ok(true)
-}
-
-/// The values of a book in one of the owner's columns.
-fn fill(db: &Connection, c: &Column, book: i64, new: &[Value]) -> Result<bool> {
-    if c.linked {
-        return tie(db, &own_tables(c.id), book, new);
-    }
-    let table = format!("custom_column_{}", c.id);
-    let sql = format!("SELECT value FROM {table} WHERE book = ?");
-    let now: Option<Value> = db.query_row(&sql, [book], |r| r.get(0)).optional()?;
-    // 3 and 3.0 are the same price; a date's time of day is not shown.
-    let same = |a: &Value, b: &Value| match (a, b) {
-        (Value::Integer(a), Value::Real(b)) | (Value::Real(b), Value::Integer(a)) => *a as f64 == *b,
-        (Value::Text(a), Value::Text(b)) if c.kind == "datetime" => {
-            day(library::moment(a)) == day(library::moment(b))
-        }
-        _ => a == b,
-    };
-    match (&now, new.first()) {
-        (None, None) => return Ok(false),
-        (Some(a), Some(b)) if same(a, b) => return Ok(false),
-        _ => {}
-    }
-    empty(db, c.id, false, book)?;
-    if let Some(value) = new.first() {
-        db.execute(&format!("INSERT INTO {table} (book, value) VALUES (?, ?)"), params![book, value])?;
-    }
-    Ok(true)
-}
-
-fn empty(db: &Connection, column: i64, linked: bool, book: i64) -> Result<()> {
-    match linked {
-        true => tie(db, &own_tables(column), book, &[])? as usize,
-        false => db.execute(&format!("DELETE FROM custom_column_{column} WHERE book = ?"), [book])?,
-    };
-    Ok(())
 }
 
 // ------------------------------------------------------- names of files
@@ -676,7 +613,7 @@ pub fn index(text: &str) -> Option<f64> {
 impl Change {
     /// From the fields of a form. What is missing there stays as it is; what
     /// makes no sense comes back in words.
-    pub fn read(get: &dyn Fn(&str) -> Option<String>, columns: &[Column]) -> Result<Change, String> {
+    pub fn read(get: &dyn Fn(&str) -> Option<String>) -> Result<Change, String> {
         let mut c = Change::default();
         let title = |t: String| if t.is_empty() { "Unknown".to_string() } else { t };
         let text = |name: &str| get(name).map(|t| line(&t));
@@ -721,10 +658,6 @@ impl Change {
             }
             c.identifiers = Some(all);
         }
-        for column in columns {
-            let Some(t) = get(&format!("custom_column_{}", column.id)) else { continue };
-            c.columns.push((column.clone(), value(column, &t)?));
-        }
         Ok(c)
     }
 }
@@ -740,41 +673,10 @@ fn date(text: &str, none: i64) -> Result<i64, String> {
     }
 }
 
-/// What was typed for one of the owner's columns.
-fn value(c: &Column, text: &str) -> Result<Vec<Value>, String> {
-    let short = line(text);
-    if short.is_empty() {
-        return Ok(vec![]);
-    }
-    let wrong = || format!("“{short}” does not fit “{}”.", c.name);
-    let number = || short.replace(',', ".").parse::<f64>().ok().filter(|n| n.is_finite());
-    let one = match c.kind.as_str() {
-        "bool" => match short.as_str() {
-            "1" => Value::Integer(1),
-            "0" => Value::Integer(0),
-            _ => return Err(wrong()),
-        },
-        "int" => {
-            Value::Integer(number().filter(|n| n.fract() == 0.0 && n.abs() < 1e15).ok_or_else(wrong)? as i64)
-        }
-        "float" => Value::Real(number().ok_or_else(wrong)?),
-        "rating" => match short.parse::<i64>().map_err(|_| wrong())? {
-            0 => return Ok(vec![]),
-            n => Value::Integer(n.clamp(0, 10)),
-        },
-        "datetime" => Value::Text(stamp(date(&short, 0)?)),
-        "comments" => Value::Text(description(text)),
-        "enumeration" if !c.choices().contains(&short.as_str()) => return Err(wrong()),
-        _ if c.multiple => return Ok(parts(text, ',').into_iter().map(Value::Text).collect()),
-        _ => Value::Text(short),
-    };
-    Ok(vec![one])
-}
-
 /// The other way round: a book's details as the fields of a form.
-pub fn fields(b: &Book, columns: &[(Column, Vec<Value>)]) -> Vec<(String, String)> {
+pub fn fields(b: &Book) -> Vec<(String, String)> {
     let names = |all: &[library::Named]| all.iter().map(|n| n.name.clone()).collect::<Vec<_>>().join(", ");
-    let mut out: Vec<(String, String)> = [
+    [
         ("title", b.title.clone()),
         ("sort", b.sort.clone()),
         ("authors", b.by()),
@@ -793,19 +695,7 @@ pub fn fields(b: &Book, columns: &[(Column, Vec<Value>)]) -> Vec<(String, String
         ),
     ]
     .map(|(name, value)| (name.to_string(), value))
-    .into();
-    for (c, values) in columns {
-        let all: Vec<String> = values
-            .iter()
-            .map(|v| match (c.kind.as_str(), v) {
-                ("datetime", Value::Text(t)) => day(library::moment(t)),
-                ("rating" | "bool", Value::Integer(n)) => n.to_string(),
-                _ => library::written(c, v),
-            })
-            .collect();
-        out.push((format!("custom_column_{}", c.id), all.join(", ")));
-    }
-    out
+    .into()
 }
 
 #[cfg(test)]
@@ -830,7 +720,7 @@ mod tests {
         );
         assert_eq!((index("2,5"), index("-1"), index("nan"), index("1e9")), (Some(2.5), None, None, None));
         let read = |name: &'static str, value: &'static str| {
-            Change::read(&move |n: &str| (n == name).then(|| value.to_string()), &[])
+            Change::read(&move |n: &str| (n == name).then(|| value.to_string()))
         };
         let ids =
             read("identifiers", "ISBN: 978-1\n\n978-2\r\nuri: http://a/b:c").unwrap().identifiers.unwrap();

@@ -1,5 +1,5 @@
-//! Places for feeds: the folders and files FreshRSS expects, for an empty
-//! server and for each new account, and the password for apps.
+//! Places for feeds, for an empty server and for each new account, and the
+//! password for apps.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -8,27 +8,12 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 
-use super::conf::{Conf, SYSTEM, USER, Val};
-use super::{Rss, User, crypt, is_name, write};
+use super::conf::{Conf, SYSTEM, USER};
+use super::{Rss, User, crypt, is_name};
 use crate::http::Status;
 use crate::util;
 
-/// Folders of FreshRSS's data; it wants an `index.html` in each.
-const FOLDERS: [&str; 11] = [
-    "",
-    "cache",
-    "extensions-data",
-    "favicons",
-    "fever",
-    "PubSubHubbub/feeds",
-    "PubSubHubbub/keys",
-    "Retry-After",
-    "tokens",
-    "users",
-    "users/_",
-];
-
-/// The tables of FreshRSS 1.31, for SQLite.
+/// Feeds and articles of one account.
 const TABLES: &str = "
 CREATE TABLE category (
     id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name VARCHAR(191) NOT NULL, kind SMALLINT DEFAULT 0,
@@ -71,34 +56,23 @@ CREATE TABLE entrytag (
 CREATE INDEX entrytag_id_entry_index ON entrytag(id_entry);
 INSERT INTO category (id, name) VALUES (1, 'Uncategorized');";
 
-fn folder(path: &Path) -> Result<()> {
-    fs::create_dir_all(path).with_context(|| format!("cannot make {}", path.display()))?;
-    Ok(write(&path.join("index.html"), b"")?)
-}
-
 /// Fills a folder in which nothing is yet.
 pub fn begin(data: &Path) -> Result<()> {
-    if ["config.php", "config.php.bak.php", "users"].iter().any(|f| data.join(f).exists()) {
+    if ["config.json", "config.json.bak", "users"].iter().any(|f| data.join(f).exists()) {
         return Ok(());
     }
-    for name in FOLDERS {
-        folder(&data.join(name))?;
-    }
-    write(&data.join(".htaccess"), b"Require all denied\n")?;
-    write(&data.join("applied_migrations.txt"), b"")?;
-    let mut system = Conf::new(&data.join("config.php"), SYSTEM)?;
-    let all = &mut system.all;
-    all.put("salt", util::token(40));
-    all.put("title", "B-Reader".to_string());
-    all.put("api_enabled", true);
-    let db = r#"{"type":"sqlite","host":"","user":"","password":"","base":"","prefix":"","connection_uri_params":"","pdo_options":[]}"#;
-    all.put("db", Val::from_json(db).unwrap_or_default());
+    let users = data.join("users");
+    fs::create_dir_all(&users).with_context(|| format!("cannot make {}", users.display()))?;
+    let mut system = Conf::new(&data.join("config.json"), SYSTEM)?;
+    system.all.put("salt", util::token(40));
+    system.all.put("title", "B-Reader".to_string());
+    system.all.put("api_enabled", true);
     system.save()
 }
 
-/// A place for somebody new, whose folder is called like them as far as
-/// FreshRSS can take the name. Whoever comes first is its administrator.
-pub fn add(app: &Rss, name: &str, word: &str) -> Result<String> {
+/// A place for somebody new, whose folder is called like them as far as a
+/// folder can be. Visitors see the feeds of whoever comes first.
+pub fn add(app: &Rss, name: &str) -> Result<String> {
     let mut plain: String = name.chars().map(|c| if is_name(&format!("a{c}")) { c } else { '_' }).collect();
     plain.truncate(30);
     let plain = plain.trim_start_matches(['.', '-', '@', '_']);
@@ -121,10 +95,7 @@ pub fn add(app: &Rss, name: &str, word: &str) -> Result<String> {
     let db = Connection::open(new.join("db.sqlite"))?;
     db.execute_batch(&format!("BEGIN; {TABLES} COMMIT;"))?;
     db.close().map_err(|e| e.1)?;
-    let mut conf = Conf::new(&new.join("config.php"), USER)?;
-    conf.all.put("passwordHash", crypt::hash(word).context("the password cannot be stored")?);
-    conf.save()?;
-    write(&new.join("log.txt"), b"")?;
+    Conf::new(&new.join("config.json"), USER)?.save()?;
     fs::rename(&new, users.join(&name))?;
     if app.names()?.len() == 1 {
         app.change(|all| all.put("default_user", name.clone()))?;
@@ -135,7 +106,6 @@ pub fn add(app: &Rss, name: &str, word: &str) -> Result<String> {
 /// Deletes somebody's feeds with all that belongs to them.
 pub fn remove(app: &Rss, name: &str) -> Result<()> {
     let Some(user) = app.user(name)? else { return Ok(()) };
-    app_word(app, &user, "")?;
     // First out of sight: a round of feeds may still hold the files.
     let gone = user.dir.with_file_name(format!(".{name}.gone"));
     fs::rename(&user.dir, &gone)?;
@@ -148,22 +118,14 @@ pub fn remove(app: &Rss, name: &str) -> Result<()> {
 }
 
 /// Sets the password for apps that speak Google Reader or Fever; "" for none.
-pub fn app_word(app: &Rss, user: &User, word: &str) -> Result<()> {
+pub fn app_word(user: &User, word: &str) -> Result<()> {
     if !word.is_empty() && (word.chars().count() < 8 || word.len() > 72 || word.trim() != word) {
         bail!(Status(400));
-    }
-    let old = user.conf()?.get("feverKey").text();
-    if old.len() == 32 && old.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let file = app.fever_key(&old)?;
-        if fs::read_to_string(&file).is_ok_and(|owner| owner.trim() == user.name) {
-            fs::remove_file(file)?;
-        }
     }
     let (mut hash, mut key) = (String::new(), String::new());
     if !word.is_empty() {
         hash = crypt::hash(word).context("the password cannot be stored")?;
         key = util::md5(format!("{}:{word}", user.name).as_bytes());
-        write(&app.fever_key(&key)?, user.name.as_bytes())?;
     }
     user.change(|all| {
         all.put("apiPasswordHash", hash);
@@ -184,18 +146,18 @@ mod tests {
         begin(&data).unwrap();
         assert_eq!((salt.len(), app.system().unwrap().get("salt").text()), (40, salt));
         for (name, to) in [("Ann", "Ann"), ("ann", "ann2"), ("Jörg W.", "J_rg_W."), ("../..", "reader")] {
-            assert_eq!(add(&app, name, "a password").unwrap(), to);
+            assert_eq!(add(&app, name).unwrap(), to);
         }
         assert_eq!(app.system().unwrap().get("default_user").str(), "Ann");
         let ann = app.user("Ann").unwrap().unwrap();
         let n: i64 = ann.db().query_row("SELECT count(*) FROM category", [], |r| r.get(0)).unwrap();
-        assert!(n == 1 && crypt::fits("a password", ann.conf().unwrap().get("passwordHash").str()));
-        app_word(&app, &ann, "for apps only").unwrap();
-        let key = app.fever_key(&util::md5(b"Ann:for apps only")).unwrap();
-        assert_eq!(fs::read_to_string(&key).unwrap(), "Ann");
-        assert!(app_word(&app, &ann, "short").is_err());
+        assert_eq!(n, 1);
+        app_word(&ann, "for apps only").unwrap();
+        let key = util::md5(b"Ann:for apps only");
+        assert_eq!(app.fever(&key).unwrap().unwrap().name, "Ann");
+        assert!(app_word(&ann, "short").is_err() && app.fever("").unwrap().is_none());
         remove(&app, "Ann").unwrap();
-        assert!(!key.exists() && app.names().unwrap().len() == 3);
+        assert!(app.fever(&key).unwrap().is_none() && app.names().unwrap().len() == 3);
         assert_ne!(app.system().unwrap().get("default_user").str(), "Ann");
         fs::remove_dir_all(data).unwrap();
     }

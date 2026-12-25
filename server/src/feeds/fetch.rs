@@ -150,9 +150,9 @@ pub fn everybody(app: &Rss) -> Result<()> {
     for name in app.names()? {
         let Some(user) = app.user(&name)? else { continue };
         // Settings are written when people come by.
-        let last = super::conf::stamp(&user.dir.join("config.php")).0;
+        let last = super::conf::stamp(&user.dir.join("config.json")).0;
         let away = name != system.get("default_user").str() && idle.is_some_and(|n| last < time::now() - n);
-        if away || !user.conf()?.get("enabled").yes() {
+        if away {
             continue;
         }
         if let Err(e) = manage::follow(app, &user, None) {
@@ -277,8 +277,7 @@ impl Run {
             bail!("the answer is empty");
         }
         let hash = settled(&reply.body);
-        let was =
-            if told.get("key").is_null() { feed.attrs.get("SimplePieHash").text() } else { said("hash") };
+        let was = if told.get("key").is_null() { feed.attrs.get("bodyHash").text() } else { said("hash") };
         for (name, value) in [
             ("key", &*key),
             ("hash", &hash),
@@ -297,7 +296,7 @@ impl Run {
             _ => parse::feed(&reply.text(), &reply.url.to_string(), &self.site.zone)
                 .context("this is not a feed")?,
         };
-        feed.attrs.put("SimplePieHash", hash);
+        feed.attrs.put("bodyHash", hash);
         if let Some(to) = &reply.moved {
             feed.url = super::escape(&format!("{to}{forced}"));
         }
@@ -428,7 +427,7 @@ impl Run {
         db.prepare_cached(sql)?.execute(params![now, feed.id, list])?;
 
         // What the feed says about itself fills the gaps.
-        for name in ["SimplePieHash", "unicityCriteria", "hasBadGuids"] {
+        for name in ["bodyHash", "unicityCriteria", "hasBadGuids"] {
             current.attrs.put(name, feed.attrs.get(name).clone());
         }
         let icon = Some(plain(&found.icon)).and_then(|i| ask::address(&i).filter(|_| !i.is_empty()));
@@ -610,14 +609,13 @@ const FORCED: &str = "#force_feed";
 /// Everything that decides what comes out of a feed.
 fn settings(feed: &Feed) -> String {
     let mut attrs = feed.attrs.clone();
-    for name in ["SimplePieHash", "feedIconUrl", "unicityCriteria", "hasBadGuids"] {
+    for name in ["bodyHash", "feedIconUrl", "unicityCriteria", "hasBadGuids"] {
         attrs.put(name, Val::Null);
     }
     util::md5(format!("{} {} {} {}", feed.url, feed.kind, feed.path, attrs.json()).as_bytes())
 }
 
-/// A mark of what a feed says, without the parts that change every time. The
-/// old app makes the same one.
+/// A mark of what a feed says, without the parts that change every time.
 fn settled(body: &[u8]) -> String {
     const DATES: [&str; 6] = ["lastBuildDate", "pubDate", "updated", "feedDate", "dc:date", "slash:comments"];
     let mut out = Vec::with_capacity(body.len());

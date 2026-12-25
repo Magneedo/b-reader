@@ -2,12 +2,11 @@
 //! new books.
 
 use anyhow::{Result, bail};
-use rusqlite::types::Value;
 use serde_json::json;
 
 use super::edit::{authors, fields, line, parts};
 use super::find::{google, open_library, story};
-use super::library::{self, Book, Column};
+use super::library::{self, Book};
 use super::pages::{cover, described, page, size, stars, title};
 use super::people::{DELETE, EDIT, UPLOAD};
 use super::{Books, Me};
@@ -22,12 +21,12 @@ impl Books {
     /// The form for a book's details, and what comes back from it.
     pub fn editor(&self, req: &mut Req, me: &Me, id: i64) -> Result<Res> {
         me.need(EDIT)?;
-        let (b, columns) = self.details(me, id)?;
-        let mut shown = fields(&b, &columns);
+        let b = self.details(me, id)?;
+        let mut shown = fields(&b);
         let mut wrong = String::new();
         if req.is_post() {
             let form = req.form(64 << 20, Some(&self.cache))?;
-            match self.save(me, &b, &columns, &shown, &form) {
+            match self.save(me, &b, &shown, &form) {
                 Ok(()) => return Ok(said(format!("/library/book/{id}"), "Saved.")),
                 Err(e) => wrong = format!("!Not saved: {e:#}."),
             }
@@ -39,17 +38,10 @@ impl Books {
             }
             shown.push(("cover_url".into(), form.get("cover_url").into()));
         }
-        self.edit_page(me, &b, &columns, &shown, &wrong)
+        self.edit_page(me, &b, &shown, &wrong)
     }
 
-    fn edit_page(
-        &self,
-        me: &Me,
-        b: &Book,
-        columns: &[(Column, Vec<Value>)],
-        shown: &[(String, String)],
-        note: &str,
-    ) -> Result<Res> {
+    fn edit_page(&self, me: &Me, b: &Book, shown: &[(String, String)], note: &str) -> Result<Res> {
         let id = b.id;
         let get = |name: &str| shown.iter().find(|s| s.0 == name).map_or("", |s| s.1.as_str());
         let more = icon_link(&format!("/library/book/{id}/find"), "travel-explore", "Find details");
@@ -99,35 +91,6 @@ impl Books {
         out += &select("rating", "Rating", get("rating"), &rating());
         let comments = get("comments");
         out += &whole(text("comments", "Description", comments, true));
-        for (c, _) in columns {
-            let name = format!("custom_column_{}", c.id);
-            let now = get(&name);
-            let html = match c.kind.as_str() {
-                "comments" => whole(text(&name, &c.name, now, true)),
-                "rating" => select(&name, &c.name, now, &rating()),
-                "bool" => {
-                    let all =
-                        [("", "–"), ("1", "Yes"), ("0", "No")].map(|(v, w)| (v.to_string(), w.to_string()));
-                    select(&name, &c.name, now, &all)
-                }
-                "enumeration" => {
-                    let mut all: Vec<&str> = c.choices();
-                    all.insert(0, "");
-                    if !all.contains(&now) {
-                        all.push(now);
-                    }
-                    let all: Vec<_> = all.iter().map(|v| (v.to_string(), v.to_string())).collect();
-                    select(&name, &c.name, now, &all)
-                }
-                "datetime" => field(&name, &c.name, now, " type=\"date\""),
-                "int" | "float" => field(&name, &c.name, now, " inputmode=\"decimal\""),
-                _ => {
-                    let many = if c.multiple { " data-many" } else { "" };
-                    field(&name, &c.name, now, &format!(" data-names=\"{name}\"{many}"))
-                }
-            };
-            out += &html;
-        }
         out += &whole(text(
             "identifiers",
             "Numbers, one on each line, like isbn: 9780141439600",
@@ -275,10 +238,10 @@ impl Books {
     /// Looks for a book's details, and puts what was picked into the form.
     pub fn find(&self, req: &mut Req, me: &Me, id: i64) -> Result<Res> {
         me.need(EDIT)?;
-        let (b, columns) = self.details(me, id)?;
+        let b = self.details(me, id)?;
         if req.is_post() {
             let form = req.form(1 << 20, None)?;
-            let mut shown = fields(&b, &columns);
+            let mut shown = fields(&b);
             shown.push(("cover_url".into(), String::new()));
             for (name, value) in &mut shown {
                 let new = form.get(name).trim();
@@ -299,13 +262,7 @@ impl Books {
                     Err(e) => eprintln!("<5>no description from Open Library: {e:#}"),
                 }
             }
-            return self.edit_page(
-                me,
-                &b,
-                &columns,
-                &shown,
-                "Nothing is saved yet: look it over, then save.",
-            );
+            return self.edit_page(me, &b, &shown, "Nothing is saved yet: look it over, then save.");
         }
         let first = b.ordered().first().map_or(String::new(), |a| library::shown(&a.name));
         let usual = format!("{} {}", b.title, if first == "Unknown" { "" } else { &first });

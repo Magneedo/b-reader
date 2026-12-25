@@ -1,4 +1,4 @@
-//! Languages by the three letters Calibre keeps (ISO 639-2, with "deu", not
+//! Languages by the three letters the library keeps (ISO 639-2, with "deu", not
 //! "ger", for German).
 
 /// Lines like "deu de German", by name; "-" where there are no two letters.

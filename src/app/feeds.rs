@@ -20,7 +20,7 @@ const PAGE: usize = 50;
 /// Feeds are synced this often, in seconds.
 const EVERY: f64 = 900.0;
 
-/// The FreshRSS sign-in form.
+/// The sign-in form of a feed server.
 #[derive(Default)]
 pub struct SignIn {
     url: Field,
@@ -224,8 +224,8 @@ impl Page {
 impl App {
     pub fn sign_in_form(&mut self, ui: &mut Ui, r: Rect) -> f32 {
         let mut c = Column::new(r);
-        c.y += ui.title(c.rest(), "Sign in to FreshRSS") + 4.0;
-        let text = "Use the API password from FreshRSS → Settings → Profile, with “Allow API access” on under Authentication.";
+        c.y += ui.title(c.rest(), "Sign in to a feed server") + 4.0;
+        let text = "For servers with Google Reader's interface. Use the password your server has for apps.";
         c.y += ui.paragraph(c.rest(), text, Style::new(14.0), DIM, 9) + 12.0;
         if self.page == 0 {
             let label = "Use a B-Reader Server instead";
@@ -855,7 +855,7 @@ impl App {
                         }
                         Some(_) => {
                             let text = format!(
-                                "Unsubscribe from “{}”? FreshRSS deletes its articles. Highlights and notes are kept.",
+                                "Unsubscribe from “{}”? The server deletes its articles. Highlights and notes are kept.",
                                 feed.title
                             );
                             ui.ask(dialog_id("unsubscribe"), &text, "Unsubscribe");

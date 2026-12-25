@@ -183,7 +183,7 @@ fn media(out: &mut String, e: &Entry) {
 /// Articles as another reader can import them. `kind` says where they are from:
 /// "starred", "feed/4" or "query/token".
 pub fn json(user: Arc<User>, ids: Vec<i64>, kind: &str, title: &str, labels: bool) -> Result<Res> {
-    let id = format!("user/{}/state/org.freshrss/{kind}", user.name);
+    let id = format!("user/{}/state/com.google/{kind}", user.name);
     let head =
         Val::from([("id", id.into()), ("title", title.into()), ("author", (&*user.name).into())]).json();
     let head = format!("{},\"items\":[\n", &head[..head.len() - 1]);
@@ -264,7 +264,7 @@ fn outline(out: &mut String, feed: &Feed, private: bool) {
         ("htmlUrl".into(), address(&feed.site)),
         ("description".into(), plain(&feed.about)),
     ];
-    let mut own = |name: &str, value: String| all.push((format!("frss:{name}"), value));
+    let mut own = |name: &str, value: String| all.push((format!("b:{name}"), value));
     if feed.priority != store::MAIN {
         own("priority", name(&PRIORITIES, feed.priority).into());
     }
@@ -314,7 +314,7 @@ fn outline(out: &mut String, feed: &Feed, private: bool) {
 /// how to fetch them, keys in addresses too, is only for the owner.
 pub fn opml(title: &str, tree: &[Category], alone: Option<&Feed>, muted: bool, private: bool) -> String {
     let mut out = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml xmlns:frss=\"https://freshrss.org/opml\" version=\"2.0\">\n\
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml xmlns:b=\"https://github.com/Magneedo/b-reader\" version=\"2.0\">\n\
          <head>\n<title>{}</title>\n<dateCreated>{}</dateCreated>\n</head>\n<body>\n",
         xml(title),
         time::mail(time::now(), 0)
@@ -322,7 +322,7 @@ pub fn opml(title: &str, tree: &[Category], alone: Option<&Feed>, muted: bool, p
     for category in tree {
         add!(out, "<outline text=\"{}\"", xml(&category.name));
         if category.kind == 2 && private {
-            add!(out, " frss:opmlUrl=\"{}\"", xml(&super::escape(category.attrs.get("opml_url").str())));
+            add!(out, " b:opmlUrl=\"{}\"", xml(&super::escape(category.attrs.get("opml_url").str())));
         }
         out.push_str(">\n");
         category.feeds.iter().filter(|f| muted || f.ttl >= 0).for_each(|f| outline(&mut out, f, private));
@@ -350,7 +350,7 @@ pub fn feeds(site: &Site, of: Of, tree: Vec<Category>) -> Result<Res> {
 
 // --------------------------------------------------------- shared searches
 
-/// A saved search that its owner shares: /api/query.php?user=…&t=…&f=rss
+/// A saved search that its owner shares: /api/query?user=…&t=…&f=rss
 pub fn query(app: &Rss, req: &mut Req) -> Result<Res> {
     let refused = |status: u16, text: &str| {
         let text = if text.is_empty() { format!("{}!", reason(status)) } else { text.to_string() };
@@ -370,10 +370,7 @@ pub fn query(app: &Rss, req: &mut Req) -> Result<Res> {
     if !app.system()?.get("api_enabled").yes() {
         return refused(503, "");
     }
-    if req.path != "/api/query.php" {
-        return refused(400, "");
-    }
-    let Some(user) = app.user(name)?.filter(|u| u.conf().is_ok_and(|c| c.get("enabled").yes())) else {
+    let Some(user) = app.user(name)? else {
         return refused(404, "");
     };
     let site = app.site(user)?;
@@ -407,7 +404,7 @@ pub fn query(app: &Rss, req: &mut Req) -> Result<Res> {
     let more = Query::Not(Box::new(Query::Not(Box::new(more))));
     view.query = Query::All(vec![view.query, more]);
     let title = saved.get("name").str().to_string();
-    let base = format!("{}/api/query.php?user={name}&t={token}", req.origin());
+    let base = format!("{}/api/query?user={name}&t={token}", req.origin());
     let res = match format {
         "opml" => guarded(feeds(&site, view.of, tree)?),
         "json" | "greader" => {

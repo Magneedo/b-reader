@@ -1,4 +1,4 @@
-//! Feeds through FreshRSS's Google Reader API. The server stays the source
+//! Feeds through Google Reader's interface. The server stays the source
 //! of truth; read and star changes made here are queued and sent on the next push.
 
 use std::borrow::Cow;
@@ -90,12 +90,12 @@ pub enum Show {
 fn api_error(e: anyhow::Error, refused: &str) -> anyhow::Error {
     match e.downcast_ref::<net::Refused>() {
         Some(net::Refused(300..=399)) => {
-            anyhow::anyhow!("the server redirected the request; enter the final FreshRSS address")
+            anyhow::anyhow!("the server redirected the request; enter its final address")
         }
         Some(net::Refused(401 | 403)) => anyhow::anyhow!("{refused}"),
-        Some(net::Refused(503)) => anyhow::anyhow!(
-            "the server's API is turned off; in FreshRSS, turn on Administration → Authentication → Allow API access"
-        ),
+        Some(net::Refused(503)) => {
+            anyhow::anyhow!("the server lets no apps in at the moment")
+        }
         _ => e,
     }
 }
