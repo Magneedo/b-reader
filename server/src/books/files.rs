@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use rusqlite::params;
 
-use super::library::{self, Book, Column, Format, What};
+use super::library::{self, Book, Format, What};
 use super::pictures::Picture;
 use super::{Books, Me, kepub, opf, people};
 use crate::http::{self, Req, Res, Status};
@@ -98,20 +98,10 @@ impl Books {
     pub fn download(&self, req: &Req, me: &Me, id: i64, kind: &str, client: Client) -> Result<Res> {
         me.need(people::DOWNLOAD)?;
         let kind = kind.split('.').next().unwrap_or("").to_lowercase();
-        let find = || -> Result<_> {
-            let db = self.db()?;
-            let book = library::by_id(&db, me, id)?.ok_or(Status(404))?;
-            let mut columns = vec![];
-            if kind == "kepub" && me.set.embed {
-                columns = library::filled(&db, me, library::columns(&db, me)?, &book)?;
-                columns.sort_by(|a, b| a.0.label.cmp(&b.0.label));
-            }
-            Ok((book, columns))
-        };
-        let (mut book, mut columns) = find()?;
+        let mut book = self.details(me, id)?;
         if kind == "kepub" && book.format("KEPUB").is_none() && book.format("EPUB").is_some() {
             self.make_kepub(id)?;
-            (book, columns) = find()?;
+            book = self.details(me, id)?;
         }
         let format = book.format(&kind).ok_or(Status(404))?;
         let path = self.file(&book, format);
@@ -121,7 +111,7 @@ impl Books {
         })?;
         super::count_download(&self.db()?, me, id)?;
         if kind == "kepub" && me.set.embed {
-            match self.embedded(&path, &book, &columns) {
+            match self.embedded(&path, &book) {
                 Ok(new) => file = new,
                 // Better the file as it is than none.
                 Err(e) => eprintln!("<4>book {id}: {e:#}"),
@@ -143,17 +133,12 @@ impl Books {
 
     /// A copy of the book with the library's words about it. The same book
     /// makes the same copy, so a broken download can go on.
-    fn embedded(
-        &self,
-        path: &Path,
-        b: &Book,
-        columns: &[(Column, Vec<rusqlite::types::Value>)],
-    ) -> Result<File> {
+    fn embedded(&self, path: &Path, b: &Book) -> Result<File> {
         let from = File::open(path)?;
         let changed = from.metadata()?.modified()?;
         let zip = Zip::of(from)?;
         let package = opf::Package::read(&zip)?;
-        let new = opf::rewritten(&package.text, b, columns).context("the package has no metadata")?;
+        let new = opf::rewritten(&package.text, b).context("the package has no metadata")?;
         let mut out =
             Writer::new(std::io::BufWriter::with_capacity(256 << 10, http::temporary(&self.cache)?));
         for (i, e) in zip.entries.iter().enumerate() {

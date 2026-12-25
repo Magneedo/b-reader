@@ -1,6 +1,6 @@
-//! Values the way the old app keeps them: settings are PHP files that return an
-//! array, and columns called `attributes` hold the same arrays as JSON. Both keep
-//! the order of their keys, and keys this program does not know stay.
+//! Values as they are kept: settings are JSON files, and columns called
+//! `attributes` hold the same. Both keep the order of their keys, and keys this
+//! program does not know stay.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -96,7 +96,7 @@ impl Val {
         }
     }
 
-    /// What PHP takes for true.
+    /// Everything but nothing, zero and "".
     pub fn yes(&self) -> bool {
         match self {
             Val::Null => false,
@@ -181,58 +181,6 @@ impl Val {
                     line(out, 0);
                 }
                 out.push(if list { ']' } else { '}' });
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------- PHP
-
-    /// Reads a file made of nothing but `return array (…);`.
-    pub fn from_php(text: &str) -> Option<Val> {
-        let mut from = Reader { text, at: 0 };
-        let opens = from.eat("<?php") && from.word().eq_ignore_ascii_case("return");
-        let value = opens.then(|| from.php(0))??;
-        from.gap();
-        from.eat(";").then_some(value)
-    }
-
-    pub fn php(&self) -> String {
-        let mut out = String::from("<?php\nreturn ");
-        self.export(&mut out, 0);
-        out.push(';');
-        out
-    }
-
-    fn export(&self, out: &mut String, pad: usize) {
-        match self {
-            Val::Null => out.push_str("NULL"),
-            Val::Bool(b) => _ = write!(out, "{b}"),
-            Val::Int(i64::MIN) => out.push_str("-9223372036854775807-1"),
-            Val::Int(n) => _ = write!(out, "{n}"),
-            Val::Float(f) => out.push_str(&float(*f)),
-            Val::Str(s) => {
-                let s = s.replace('\\', "\\\\").replace('\'', "\\'").replace('\0', "' . \"\\0\" . '");
-                _ = write!(out, "'{s}'");
-            }
-            Val::Map(m) => {
-                out.push_str("array (\n");
-                for (key, value) in m {
-                    // PHP turns keys that are numbers into numbers.
-                    match key.parse::<i64>() {
-                        Ok(n) if n.to_string() == *key => _ = write!(out, "{:pad$}  {n} => ", ""),
-                        _ => {
-                            _ = write!(out, "{:pad$}  ", "");
-                            Val::Str(key.clone()).export(out, 0);
-                            out.push_str(" => ");
-                        }
-                    }
-                    if let Val::Map(_) = value {
-                        _ = write!(out, "\n{:pad$}  ", "");
-                    }
-                    value.export(out, pad + 2);
-                    out.push_str(",\n");
-                }
-                _ = write!(out, "{:pad$})", "");
             }
         }
     }
@@ -436,117 +384,6 @@ impl<'a> Reader<'a> {
         self.at += 4;
         u32::from_str_radix(digits, 16).ok()
     }
-
-    /// Skips white space and comments.
-    fn gap(&mut self) {
-        loop {
-            if self.eat("/*") {
-                self.at += self.rest().find("*/").map_or(self.rest().len(), |n| n + 2);
-            } else if self.eat("//") || self.eat("#") {
-                self.take(|c| c != '\n');
-            } else {
-                return;
-            }
-        }
-    }
-
-    fn word(&mut self) -> &'a str {
-        self.gap();
-        self.take(|c| c.is_ascii_alphanumeric() || c == '_')
-    }
-
-    fn php(&mut self, depth: usize) -> Option<Val> {
-        let word = self.word();
-        match word.to_ascii_lowercase().as_str() {
-            "" => {}
-            "true" => return Some(Val::Bool(true)),
-            "false" => return Some(Val::Bool(false)),
-            "null" => return Some(Val::Null),
-            "array" => {}
-            "php_int_max" => return Some(Val::Int(i64::MAX)),
-            _ => {
-                self.at -= word.len();
-                return self.php_number();
-            }
-        }
-        let end = match () {
-            _ if self.eat("(") && !word.is_empty() => ")",
-            _ if self.eat("[") => "]",
-            _ if self.peek() == b'\'' || self.peek() == b'"' => return self.php_string(),
-            _ => return self.php_number(),
-        };
-        let (mut out, mut next) = (Val::Map(vec![]), 0i64);
-        loop {
-            self.gap();
-            if self.eat(end) {
-                return Some(out);
-            }
-            if depth > DEPTH {
-                return None;
-            }
-            let mut value = self.php(depth + 1)?;
-            self.gap();
-            let mut key = next.to_string();
-            if self.eat("=>") {
-                key = value.text();
-                value = self.php(depth + 1)?;
-            }
-            next = key.parse::<i64>().map_or(next, |n| next.max(n.saturating_add(1)));
-            *out.at(&key) = value;
-            self.gap();
-            if !self.eat(",") && !self.rest().starts_with(end) {
-                return None;
-            }
-        }
-    }
-
-    fn php_number(&mut self) -> Option<Val> {
-        let text = self.take(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '.'));
-        match text {
-            "-9223372036854775807-1" => Some(Val::Int(i64::MIN)),
-            _ => Self::number(text),
-        }
-    }
-
-    /// 'a' . "\0" . 'b'
-    fn php_string(&mut self) -> Option<Val> {
-        let mut out = String::new();
-        loop {
-            let quote = self.peek() as char;
-            if quote != '\'' && quote != '"' {
-                return None;
-            }
-            self.at += 1;
-            loop {
-                // Variables inside double quotes would need PHP.
-                out.push_str(self.take(|c| c != quote && c != '\\' && (c != '$' || quote == '\'')));
-                let mark = self.rest().chars().next()?;
-                self.at += 1;
-                match mark {
-                    '\\' => {
-                        let c = self.rest().chars().next()?;
-                        self.at += c.len_utf8();
-                        match (quote, c) {
-                            (_, '\\') => out.push('\\'),
-                            (q, c) if q == c => out.push(c),
-                            ('"', '0') => out.push('\0'),
-                            ('"', 'n') => out.push('\n'),
-                            ('"', 'r') => out.push('\r'),
-                            ('"', 't') => out.push('\t'),
-                            ('"', '$') => out.push('$'),
-                            _ => out.extend(['\\', c]),
-                        }
-                    }
-                    '$' => return None,
-                    _ => break,
-                }
-            }
-            if !self.eat(".") {
-                return Some(Val::Str(out));
-            }
-            self.space();
-        }
-    }
 }
 
 // ------------------------------------------------------------------- files
@@ -569,14 +406,14 @@ impl std::ops::Deref for Conf {
 
 impl Conf {
     pub fn load(path: &Path, usual: &str) -> Result<Conf> {
-        let backup = path.with_extension("php.bak.php");
+        let backup = path.with_extension("json.bak");
         if !path.exists() && backup.exists() {
             std::fs::copy(&backup, path)?;
         }
         let stamp = stamp(path);
         let text = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let own = Val::from_php(&String::from_utf8_lossy(&text));
-        let own = own.with_context(|| format!("{} is not a plain array", path.display()))?;
+        let own = Val::from_json(&String::from_utf8_lossy(&text));
+        let own = own.with_context(|| format!("{} is no JSON", path.display()))?;
         let mut all = Val::from_json(usual).context("bad defaults")?;
         all.merge(own);
         Ok(Conf { path: path.to_path_buf(), stamp, all })
@@ -590,14 +427,14 @@ impl Conf {
 
     /// Writes the file whole or not at all and keeps the one before.
     pub fn save(&self) -> Result<()> {
-        let new = self.path.with_extension("php.tmp.php");
+        let new = self.path.with_extension("json.new");
         // Hashes of passwords are in there.
         let mut how = std::fs::File::options();
         std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o640);
-        how.write(true).create(true).truncate(true).open(&new)?.write_all(self.all.php().as_bytes())?;
+        how.write(true).create(true).truncate(true).open(&new)?.write_all(self.all.pretty().as_bytes())?;
         if let Ok(old) = std::fs::metadata(&self.path) {
             std::fs::set_permissions(&new, old.permissions())?;
-            std::fs::copy(&self.path, self.path.with_extension("php.bak.php"))?;
+            std::fs::copy(&self.path, self.path.with_extension("json.bak"))?;
         }
         std::fs::rename(&new, &self.path).context("cannot save the settings")
     }
@@ -610,66 +447,24 @@ pub fn stamp(path: &Path) -> (i64, i64, u64) {
 
 /// What a user's file may leave out.
 pub const USER: &str = r#"{
-"enabled": true, "is_admin": false, "language": "en", "timezone": "",
+"timezone": "",
 "archiving": {"keep_period": "P3M", "keep_max": 200, "keep_min": 50, "keep_favourites": true, "keep_labels": true, "keep_unreads": false},
-"ttl_default": 3600, "dynamic_opml_ttl_default": 43200,
-"mail_login": "", "email_validation_token": "", "token": "", "passwordHash": "", "apiPasswordHash": "", "feverKey": "",
-"posts_per_page": 20, "since_hours_posts_per_rss": 168, "max_posts_per_rss": 400,
-"view_mode": "normal", "default_view": "adaptive", "default_state": 2,
-"show_fav_unread": false, "show_title_unread": true, "show_unread_count": "all", "auto_load_more": true, "display_posts": false,
-"display_categories": "active", "show_tags": "f", "show_tags_max": 7, "show_author_date": "h", "show_feed_name": "a", "show_article_icons": "t",
-"hide_read_feeds": true, "onread_jump_next": true, "lazyload": true, "sides_close_article": false, "title_opens_website": false,
-"sticky_post": true, "reading_confirm": false, "auto_remove_article": false, "mark_updated_article_unread": false,
-"sort": "id", "sort_order": "DESC", "secondary_sort": "id", "secondary_sort_order": "DESC", "sticky_sort": true, "anon_access": false,
-"mark_when": {"article": true, "gone": false, "max_n_unread": false, "reception": false, "same_title_in_feed": false, "scroll": false, "focus": false, "site": true},
-"filters": [], "theme": "Origine", "darkMode": "auto", "content_width": "thin",
-"shortcuts": {"actualize": "q", "mark_read": "r", "mark_favorite": "f", "go_website": "space", "next_entry": "j", "next_unread_entry": "h",
-"prev_entry": "k", "skip_next_entry": "n", "skip_prev_entry": "p", "first_entry": "home", "last_entry": "end", "collapse_entry": "c",
-"load_more": "m", "mylabels": "l", "auto_share": "s", "focus_search": "a", "user_filter": "u", "help": "f1", "close_menus": "escape",
-"normal_view": "1", "global_view": "2", "reading_view": "3", "toggle_media": "v", "toggle_aside": "t"},
-"show_favicons": true, "icons_as_emojis": false, "simplify_over_n_feeds": 1000, "mark_read_button": "big",
-"topline_read": true, "topline_favorite": true, "topline_myLabels": false, "topline_sharing": false, "topline_website": "full",
-"topline_thumbnail": "none", "topline_summary": false, "topline_display_authors": false, "topline_date": true, "topline_link": true,
-"bottomline_read": true, "bottomline_favorite": true, "bottomline_sharing": true, "bottomline_tags": true, "bottomline_myLabels": true,
-"bottomline_date": true, "bottomline_link": true,
-"sharing": [], "queries": [], "html5_notif_timeout": 0, "html5_enable_notif": true, "good_notification_timeout": 3, "bad_notification_timeout": 8,
-"show_nav_buttons": true, "sidebar_hidden_by_default": false, "extensions_enabled": [], "retrieve_extension_list": true,
-"send_referrer_allowlist": [], "extensions": []}"#;
+"ttl_default": 3600, "dynamic_opml_ttl_default": 43200, "mail_login": "", "apiPasswordHash": "", "feverKey": "",
+"posts_per_page": 20, "max_posts_per_rss": 400, "default_view": "adaptive", "default_state": 2, "show_fav_unread": false,
+"mark_updated_article_unread": false, "sort": "id", "sort_order": "DESC", "secondary_sort": "id", "secondary_sort_order": "DESC",
+"mark_when": {"article": true, "gone": false, "max_n_unread": false, "reception": false, "same_title_in_feed": false, "site": true},
+"filters": [], "queries": []}"#;
 
 /// What the system's file may leave out.
 pub const SYSTEM: &str = r#"{
-"environment": "production", "salt": "", "base_url": "", "language": "en", "title": "Feeds", "default_user": "_",
-"force_email_validation": false, "allow_anonymous": false, "allow_anonymous_refresh": false, "auth_type": "form",
-"reauth_required": true, "reauth_time": 1200, "api_enabled": false, "allow_robots": false, "allow_referrer": false,
-"limits": {"cookie_duration": 7776000, "cache_duration": 800, "cache_duration_min": 60, "cache_duration_max": 86400,
-"retry_after_default": 1500, "retry_after_max": 172800, "timeout": 20, "max_inactivity": 9223372036854775807, "max_feeds": 131072,
-"max_categories": 16384, "max_registrations": 1, "max_favicon_upload_size": 1048576, "regex_backtrack_limit": 10000,
-"regex_recursion_limit": 100, "max_search_length": 16384, "max_search_parentheses_depth": 32},
+"salt": "", "title": "Feeds", "default_user": "_", "allow_anonymous": false, "api_enabled": false,
+"limits": {"retry_after_default": 1500, "retry_after_max": 172800, "timeout": 20, "max_inactivity": 9223372036854775807, "max_feeds": 131072,
+"max_categories": 16384, "max_search_length": 16384, "max_search_parentheses_depth": 32},
 "curl_options": [], "internal_host_allowlist": []}"#;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn php_files_come_back_byte_for_byte() {
-        let text = "<?php\nreturn array (\n  'a' => true,\n  'b\\'\\\\c' => 'it\\'s \\\\ \"ü\"',\n  'n' => NULL,\n  \
-                    'list' => \n  array (\n    0 => \n    array (\n      'x' => -5,\n    ),\n    1 => 1.5,\n    7 => '',\n  ),\n  \
-                    'empty' => \n  array (\n  ),\n  'zero' => 'a' . \"\\0\" . 'b',\n  'max' => 9223372036854775807,\n);";
-        assert_eq!(Val::from_php(text).unwrap().php(), text);
-    }
-
-    #[test]
-    fn php_written_by_hand() {
-        let text = "<?php\n# mine\nreturn [ // all of it\n 'a' => ['x', 5 => \"y\\n\", 'z',], /* b */ 'b' => array(1, 2),\n];";
-        assert_eq!(Val::from_php(text).unwrap().json(), r#"{"a":{"0":"x","5":"y\n","6":"z"},"b":[1,2]}"#);
-        for bad in
-            ["", "<?php", "<?php return system('x');", "<?php return [\"$x\"];", "<?php return ['a' 'b'];"]
-        {
-            assert_eq!(Val::from_php(bad), None, "{bad}");
-        }
-        assert_eq!(Val::from_php(&format!("<?php return {}", "[".repeat(100_000))), None);
-    }
 
     #[test]
     fn json_both_ways() {

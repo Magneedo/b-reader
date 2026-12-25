@@ -18,8 +18,6 @@ const LIST: &str = "user/-/state/com.google/reading-list";
 const STARRED: &str = "user/-/state/com.google/starred";
 const READ: &str = "user/-/state/com.google/read";
 const UNREAD: &str = "user/-/state/com.google/unread";
-const MAIN: &str = "user/-/state/org.freshrss/main";
-const IMPORTANT: &str = "user/-/state/org.freshrss/important";
 const LABEL: &str = "user/-/label/";
 
 /// Longer texts are cut for apps.
@@ -217,7 +215,7 @@ fn authorized(app: &Rss, req: &Req) -> Result<Option<(Arc<User>, String)>> {
     let conf = user.conf()?;
     // Without a password for apps the secret would be the same for ever.
     let known = !conf.get("apiPasswordHash").str().is_empty() && util::same(&secret(app, &user)?, given);
-    if !conf.get("enabled").yes() || !known && device(name, given)?.as_ref() != Some(&user.name) {
+    if !known && device(name, given)?.as_ref() != Some(&user.name) {
         bail!(Status(401));
     }
     Ok(Some((user, given.to_string())))
@@ -228,7 +226,7 @@ fn authorized(app: &Rss, req: &Req) -> Result<Option<(Arc<User>, String)>> {
 fn device(name: &str, token: &str) -> Result<Option<String>> {
     let me = crate::server().accounts.token(token)?;
     let same = |other: &str| other.to_lowercase() == name.trim().to_lowercase();
-    Ok(me.filter(|me| same(&me.name) || me.feeds.as_deref().is_some_and(same)).and_then(|me| me.feeds))
+    Ok(me.filter(|me| same(&me.name) || same(&me.feeds)).map(|me| me.feeds))
 }
 
 fn login(app: &Rss, req: &Req, name: &str, word: &str) -> Result<Res> {
@@ -314,7 +312,7 @@ fn labels(db: &Connection) -> Result<Vec<store::Label>> {
 
 fn tags(user: &User) -> Result<Res> {
     let db = user.db();
-    let mut all = [STARRED, LIST, MAIN, IMPORTANT].map(|id| Val::from([("id", id.into())])).to_vec();
+    let mut all = [STARRED, LIST].map(|id| Val::from([("id", id.into())])).to_vec();
     for category in tree(&db)? {
         all.push(Val::from([("id", label(&category.name).into()), ("type", "folder".into())]));
     }
@@ -331,17 +329,11 @@ fn subscriptions(app: &Rss, req: &Req, user: &User) -> Result<Res> {
     for category in tree(&user.db())? {
         for feed in category.feeds.iter().filter(|f| f.priority > store::HIDDEN) {
             let folder = [("id", label(&category.name).into()), ("label", plain(&category.name).into())];
-            let priority = match feed.priority {
-                store::IMPORTANT => "important",
-                store::CATEGORY => "category",
-                store::ALONE => "feed",
-                _ => "main",
-            };
             let icon = icon(user, feed, &system);
-            let mut address = format!("{base}/f.php?h={icon}");
+            let mut address = format!("{base}/icon/{icon}");
             if feed.own_icon() {
                 let file = app.data.join("favicons").join(format!("{icon}.ico"));
-                add!(address, "&t={}", super::conf::stamp(&file).0);
+                add!(address, "?t={}", super::conf::stamp(&file).0);
             }
             all.push(Val::from([
                 ("id", format!("feed/{}", feed.id).into()),
@@ -350,7 +342,6 @@ fn subscriptions(app: &Rss, req: &Req, user: &User) -> Result<Res> {
                 ("url", plain(&feed.url).into()),
                 ("htmlUrl", plain(&feed.site).into()),
                 ("iconUrl", address.into()),
-                ("frss:priority", priority.into()),
             ]));
         }
     }
@@ -395,11 +386,9 @@ fn stream_of(path: &[&str]) -> Result<Stream> {
     Ok(match path {
         [] | [_] => Stream::Of(Of::All),
         ["feed", rest @ ..] => Stream::Feed(rest.join("/")),
-        ["user", _, "state", "com.google" | "org.freshrss", state, ..] => match *state {
+        ["user", _, "state", "com.google", state, ..] => match *state {
             "reading-list" => Stream::Of(Of::All),
             "starred" => Stream::Of(Of::Star),
-            "main" => Stream::Of(Of::Main),
-            "important" => Stream::Of(Of::Important),
             _ => bail!(Status(400)),
         },
         ["user", _, "label", rest @ ..] if !rest.is_empty() => Stream::Label(rest.join("/")),
@@ -474,8 +463,6 @@ fn ids(user: &User, ask: &Ask) -> Result<Res> {
     let Some(s) = ask.args.find("s") else { bail!(Status(400)) };
     let (stream, only) = match s {
         STARRED => (Stream::Of(Of::Star), None),
-        MAIN => (Stream::Of(Of::Main), None),
-        IMPORTANT => (Stream::Of(Of::Important), None),
         READ | UNREAD => (Stream::Of(Of::All), Some(s)),
         _ => match (s.strip_prefix("feed/"), s.strip_prefix(LABEL)) {
             (Some(feed), _) => (Stream::Feed(feed.into()), None),
@@ -541,9 +528,6 @@ pub fn item(out: &mut String, e: &Entry, feed: &Feed, category: &str, export: bo
     let name = |text: &str, name: bool| if export { text.to_string() } else { wide(text, name) };
     let link = plain(e.link());
     out.push('{');
-    if export {
-        add!(out, "\"frss:id\":\"{}\",", e.id);
-    }
     add!(out, "\"id\":\"tag:google.com,2005:reader/item/{:016x}\"", e.id);
     add!(out, ",\"crawlTimeMsec\":\"{}\",\"timestampUsec\":\"{}\"", e.id / 1000, e.id);
     add!(out, ",\"published\":{},\"title\":", e.date);
@@ -557,15 +541,7 @@ pub fn item(out: &mut String, e: &Entry, feed: &Feed, category: &str, export: bo
         out.push(',');
         quote(out, &label(category));
     }
-    let priority = feed.priority;
-    for (is, mark) in [
-        (priority >= store::MAIN, MAIN),
-        (priority >= store::IMPORTANT, IMPORTANT),
-        (priority <= store::HIDDEN, "user/-/state/org.freshrss/hidden"),
-        (e.read, READ),
-        (!e.read && export, UNREAD),
-        (e.star, STARRED),
-    ] {
+    for (is, mark) in [(e.read, READ), (!e.read && export, UNREAD), (e.star, STARRED)] {
         if is {
             add!(out, ",\"{mark}\"");
         }
@@ -704,8 +680,6 @@ fn mark_all(user: &User, stream: &str, until: &str) -> Result<Res> {
     let of = match stream {
         LIST | UNREAD => Of::Shown,
         STARRED => Of::Star,
-        MAIN => Of::Main,
-        IMPORTANT => Of::Important,
         READ => return plain_ok(),
         _ => match (stream.strip_prefix("feed/"), stream.strip_prefix(LABEL)) {
             (Some(id), _) => Of::Feed(id.rsplit('/').next().unwrap_or("").parse().map_err(|_| Status(400))?),

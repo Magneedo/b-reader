@@ -1,5 +1,6 @@
 //! Who is asking: accounts, passwords, what each may do and see.
 
+use std::num::NonZeroU32;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
@@ -76,21 +77,18 @@ pub struct User {
     pub name: String,
     pub email: String,
     pub role: i64,
-    pub password: String,
     pub sees: i64,
     pub language: String,
     pub denied_tags: String,
     pub allowed_tags: String,
-    pub denied_values: String,
-    pub allowed_values: String,
     /// What the pages remember, as JSON: {"newest": {"stored": "abc"}}.
     pub views: serde_json::Value,
     /// The Kobo gets only the shelves marked for it.
     pub only_shelves: bool,
 }
 
-const FIELDS: &str = "id, name, email, role, password, sidebar_view, default_language, denied_tags,
-    allowed_tags, denied_column_value, allowed_column_value, view_settings, kobo_only_shelves_sync";
+const FIELDS: &str = "id, name, email, role, sidebar_view, default_language, denied_tags, allowed_tags,
+    view_settings, kobo_only_shelves_sync";
 
 impl User {
     fn row(r: &Row) -> rusqlite::Result<User> {
@@ -101,15 +99,12 @@ impl User {
             name: text(1)?,
             email: text(2)?,
             role: number(3)?,
-            password: text(4)?,
-            sees: number(5)?,
-            language: text(6)?,
-            denied_tags: text(7)?,
-            allowed_tags: text(8)?,
-            denied_values: text(9)?,
-            allowed_values: text(10)?,
-            views: serde_json::from_str(&text(11)?).unwrap_or(json!({})),
-            only_shelves: number(12)? != 0,
+            sees: number(4)?,
+            language: text(5)?,
+            denied_tags: text(6)?,
+            allowed_tags: text(7)?,
+            views: serde_json::from_str(&text(8)?).unwrap_or(json!({})),
+            only_shelves: number(9)? != 0,
         })
     }
 
@@ -124,11 +119,6 @@ impl User {
 
     pub fn guest(&self) -> bool {
         self.role & GUEST != 0
-    }
-
-    /// Part of the session cookie, so that a new password ends old sessions.
-    pub fn mark(&self) -> String {
-        util::sha256(self.password.as_bytes())[..16].to_string()
     }
 
     /// What a page remembers for this user.
@@ -166,35 +156,23 @@ pub fn guest(db: &Connection, set: &Settings) -> Result<Option<User>> {
 /// One at a time: a check needs 32 MB.
 static CHECKING: Mutex<()> = Mutex::new(());
 
-/// Checks a password against what the old program stored:
-/// "scrypt:32768:8:1$salt$hex" or "pbkdf2:sha256:600000$salt$hex".
+/// Checks a password against what is stored: "scrypt:32768:8:1$salt$hex".
 pub fn fits(stored: &str, password: &str) -> bool {
     let mut parts = stored.splitn(3, '$');
     let (Some(method), Some(salt), Some(sum)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
     };
     let words: Vec<&str> = method.split(':').collect();
-    let number = |i: usize| words.get(i).and_then(|w| w.parse::<u32>().ok());
-    let _one = CHECKING.lock().unwrap_or_else(|e| e.into_inner());
-    let key = match words[0] {
-        "scrypt" => {
-            let (n, r, p) = (number(1).unwrap_or(32768), number(2).unwrap_or(8), number(3).unwrap_or(1));
-            scrypt(password.as_bytes(), salt.as_bytes(), n as usize, r as usize, p as usize)
-        }
-        "pbkdf2" => {
-            let (how, len) = match words.get(1) {
-                Some(&"sha512") => (pbkdf2::PBKDF2_HMAC_SHA512, 64),
-                Some(&"sha1") => (pbkdf2::PBKDF2_HMAC_SHA1, 20),
-                _ => (pbkdf2::PBKDF2_HMAC_SHA256, 32),
-            };
-            number(2).or(Some(150_000)).map(|n| stretch(how, n, password.as_bytes(), salt.as_bytes(), len))
-        }
-        _ => None,
+    let number = |i: usize| words.get(i).and_then(|w: &&str| w.parse::<usize>().ok());
+    let ("scrypt", Some(n), Some(r), Some(p)) = (words[0], number(1), number(2), number(3)) else {
+        return false;
     };
+    let _one = CHECKING.lock().unwrap_or_else(|e| e.into_inner());
+    let key = scrypt(password.as_bytes(), salt.as_bytes(), n, r, p);
     key.is_some_and(|k| util::same(&util::hex(&k), sum))
 }
 
-/// A new password the way the old program stores it.
+/// A new password as it is stored.
 pub fn hashed(password: &str) -> Result<String> {
     let salt = util::token(16);
     let _one = CHECKING.lock().unwrap_or_else(|e| e.into_inner());
@@ -202,10 +180,10 @@ pub fn hashed(password: &str) -> Result<String> {
     Ok(format!("scrypt:32768:8:1${salt}${}", util::hex(&key)))
 }
 
-fn stretch(how: pbkdf2::Algorithm, rounds: u32, password: &[u8], salt: &[u8], len: usize) -> Vec<u8> {
+/// PBKDF2 with SHA-256 and one round.
+fn stretch(password: &[u8], salt: &[u8], len: usize) -> Vec<u8> {
     let mut out = vec![0; len];
-    let rounds = rounds.max(1).try_into().expect("at least one");
-    pbkdf2::derive(how, rounds, salt, password, &mut out);
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::MIN, salt, password, &mut out);
     out
 }
 
@@ -214,8 +192,7 @@ fn scrypt(password: &[u8], salt: &[u8], n: usize, r: usize, p: usize) -> Option<
     if !n.is_power_of_two() || n < 2 || r == 0 || p == 0 || p > 16 || n.checked_mul(r)? > 1 << 20 {
         return None;
     }
-    let sha = pbkdf2::PBKDF2_HMAC_SHA256;
-    let mut blocks = stretch(sha, 1, password, salt, 128 * r * p);
+    let mut blocks = stretch(password, salt, 128 * r * p);
     let words = 32 * r;
     for block in blocks.chunks_exact_mut(128 * r) {
         let mut x: Vec<u32> = block.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
@@ -236,7 +213,7 @@ fn scrypt(password: &[u8], salt: &[u8], n: usize, r: usize, p: usize) -> Option<
             to.copy_from_slice(&word.to_le_bytes());
         }
     }
-    Some(stretch(sha, 1, password, &blocks, 64))
+    Some(stretch(password, &blocks, 64))
 }
 
 /// scryptBlockMix with Salsa20/8.
@@ -330,8 +307,6 @@ impl Me {
             (":lang", Value::Text(user.language.clone())),
             (":deny", list(&user.denied_tags)),
             (":allow", list(&user.allowed_tags)),
-            (":without", list(&user.denied_values)),
-            (":with", list(&user.allowed_values)),
         ];
         Me { user, account: None, set, values, token: String::new() }
     }
@@ -348,10 +323,6 @@ impl Me {
     /// Everybody's guest when nobody is known: may nothing.
     pub fn nobody(set: std::sync::Arc<Settings>) -> Me {
         Me::new(User { role: GUEST, language: "all".into(), ..User::default() }, set)
-    }
-
-    pub fn read_column(&self) -> Option<i64> {
-        Some(self.set.read_column).filter(|c| *c != 0)
     }
 
     /// Which books this visitor may see, as a condition on `b`.
@@ -372,15 +343,6 @@ impl Me {
         }
         if !u.allowed_tags.is_empty() {
             out += &format!(" AND b.id IN {tagged}:allow)))");
-        }
-        if let Some(source) = &self.set.limited {
-            let having = format!("(SELECT book FROM {source} WHERE value IN (SELECT value FROM json_each(");
-            if !u.denied_values.is_empty() {
-                out += &format!(" AND b.id NOT IN {having}:without)))");
-            }
-            if !u.allowed_values.is_empty() {
-                out += &format!(" AND b.id IN {having}:with)))");
-            }
         }
         out
     }
@@ -406,9 +368,6 @@ mod tests {
         assert_eq!(scrypt(b"", b"", 3, 1, 1), None);
         let stored = hashed("Grüße 1!").unwrap();
         assert!(fits(&stored, "Grüße 1!") && !fits(&stored, "Grüße 2!"));
-        let old = "pbkdf2:sha256:2$NaCl$";
-        let sum = util::hex(&stretch(pbkdf2::PBKDF2_HMAC_SHA256, 2, b"password", b"NaCl", 32));
-        assert!(fits(&format!("{old}{sum}"), "password"));
         assert!(!fits("", "") && !fits("plain", "plain") && !fits("scrypt:9:9:9$a$b", ""));
         assert_eq!(mail_address(" a@b.org , c@d ").unwrap(), "a@b.org,c@d");
         assert!(mail_address("a b@c").is_err());

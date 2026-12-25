@@ -9,7 +9,7 @@ use crate::{library as core, opds};
 #[derive(Default)]
 pub struct Page {
     loaded: bool,
-    /// User and server of the FreshRSS account.
+    /// User and address of the feed server.
     account: Option<(String, String)>,
     url: Field,
     user: Field,
@@ -263,7 +263,7 @@ impl App {
         c.y += ui.paragraph(c.rest(), &text, BODY, TEXT, 3) + 12.0;
         let mut wrap = Wrap::new(c.rest(), 40.0);
         if wrap.buttons(ui, &["Sign out"], Kind_::Outlined).is_some() {
-            let text = "Sign out of FreshRSS? Cached articles, full-text preferences and unsent changes are removed. Highlights and notes are kept for export.";
+            let text = "Sign out of the feed server? Cached articles, full-text preferences and unsent changes are removed. Highlights and notes are kept for export.";
             ui.ask(dialog_id("sign out"), text, "Sign out");
         }
         if ui.chosen(dialog_id("sign out")).is_some() {
@@ -280,7 +280,7 @@ impl App {
     }
 
     fn server_section(&mut self, ui: &mut Ui, c: &mut Column) {
-        let text = "The address of an OPDS catalog, such as Calibre-Web.";
+        let text = "The address of an OPDS catalog.";
         c.y += ui.paragraph(c.rest(), text, BODY, DIM, 3) + 18.0;
         let page = &mut self.settings;
         let look = FieldLook::default();

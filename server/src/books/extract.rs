@@ -102,8 +102,10 @@ fn epub(file: File) -> Result<Found> {
     let all = |name: &str| -> Vec<u32> { d.descendants(top).filter(|i| d.name(*i) == name).collect() };
     let words = |name: &str| all(name).into_iter().find_map(|i| some(&d.text(i)));
     let metas = all("meta");
+    // Library programs put their own name before: "program:series".
     let named = |name: &str| {
-        let i = metas.iter().find(|i| d.attr(**i, "name") == Some(name))?;
+        let own = |n: &str| n.rsplit(':').next() == Some(name);
+        let i = metas.iter().find(|i| d.attr(**i, "name").is_some_and(own))?;
         some(d.attr(*i, "content")?)
     };
     // EPUB 3 says things about things: <meta refines="#id" property="role">.
@@ -130,8 +132,8 @@ fn epub(file: File) -> Result<Found> {
     let dates = all("date");
     let published = dates.iter().find(|i| d.attr(**i, "event") == Some("publication")).or(dates.first());
     c.published = published.and_then(|i| date(&d.text(*i)));
-    c.series = named("calibre:series");
-    c.index = named("calibre:series_index").and_then(|n| index(&n));
+    c.series = named("series");
+    c.index = named("series_index").and_then(|n| index(&n));
     if c.series.is_none() {
         let set = metas.iter().find(|i| {
             d.attr(**i, "property") == Some("belongs-to-collection")
@@ -153,7 +155,10 @@ fn epub(file: File) -> Result<Found> {
             (Some(kind), _) => (line(kind).to_lowercase().replace([',', '|', ':'], "-"), value),
             _ => continue,
         };
-        let own = matches!(kind.as_str(), "" | "uuid" | "calibre" | "uri" | "url") || small.contains("uuid");
+        // <identifier id="program_id" scheme="program"> is a number in somebody's library.
+        let own = matches!(kind.as_str(), "" | "uuid" | "uri" | "url")
+            || small.contains("uuid")
+            || d.attr(i, "id").is_some_and(|id| id.strip_suffix("_id") == Some(&*kind));
         if !own && !value.is_empty() && !numbers.iter().any(|n| n.0 == kind) {
             numbers.push((kind, value));
         }
@@ -347,6 +352,7 @@ mod tests {
             <dc:creator id=\"b\">Tran Slator</dc:creator><meta refines=\"#b\" property=\"role\">trl</meta>\
             <dc:language>en-US</dc:language><dc:subject>A, b</dc:subject><dc:subject>B</dc:subject>\
             <dc:date>1999-05</dc:date><dc:identifier id=\"u\">urn:uuid:1</dc:identifier>\
+            <dc:identifier id=\"lib_id\" opf:scheme=\"lib\">7</dc:identifier>\
             <dc:identifier>urn:isbn:9780141439600</dc:identifier><meta property=\"belongs-to-collection\" id=\"s\">Set</meta>\
             <meta refines=\"#s\" property=\"group-position\">2.5</meta><meta name=\"cover\" content=\"c\"/>\
             <dc:description>&lt;p&gt;Hi&lt;script&gt;x&lt;/script&gt;&lt;/p&gt;</dc:description></metadata>\

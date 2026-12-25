@@ -1,5 +1,5 @@
-//! A user's database, in the old app's own schema: categories, feeds, articles
-//! and labels. Titles, names and addresses are stored escaped for HTML.
+//! A user's database: categories, feeds, articles and labels. Titles, names and
+//! addresses are stored escaped for HTML.
 
 use std::collections::HashMap;
 use std::path::Path;

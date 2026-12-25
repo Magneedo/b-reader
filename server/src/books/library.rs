@@ -1,5 +1,5 @@
-//! What the library holds: books with everything around them, read from
-//! Calibre's own tables with as few queries as a page has lists.
+//! What the library holds: books with everything around them, read with as few
+//! queries as a page has lists.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,7 +11,7 @@ use super::people::{AUTHOR, CATEGORY, FORMAT, LANGUAGE, PUBLISHER, RATING, SERIE
 use super::{Me, languages};
 use crate::{add, time};
 
-/// Where a "no date" of Calibre begins to be one: its empty value is the year 101.
+/// Where "no date" begins to be one: the empty value is the year 101.
 pub const DATED: i64 = -58_000_000_000_000_000;
 /// The empty value itself: 0101-01-01.
 pub const UNDATED: i64 = -58_979_923_200_000_000;
@@ -27,7 +27,7 @@ pub struct Named {
 
 #[derive(Clone, Debug, Default)]
 pub struct Format {
-    /// In capitals, as Calibre writes it.
+    /// In capitals.
     pub kind: String,
     pub size: i64,
     /// The file's name without its extension.
@@ -228,7 +228,7 @@ pub const GROUPS: [Group; 7] = [
     group(["series", "Series", "series", "name", "sort", "books_series_link", "series"], SERIES),
     group(["category", "Categories", "tags", "name", "name", "books_tags_link", "tag"], CATEGORY),
     group(
-        ["publisher", "Publishers", "publishers", "name", "sort", "books_publishers_link", "publisher"],
+        ["publisher", "Publishers", "publishers", "name", "name", "books_publishers_link", "publisher"],
         PUBLISHER,
     ),
     group(
@@ -324,8 +324,8 @@ impl Group {
 }
 
 /// The condition for books that fit all words somewhere: title, authors,
-/// series, tags, publisher or a text column. The words come as `:words`.
-pub fn found(columns: &[Column]) -> String {
+/// series, tags or publisher. The words come as `:words`.
+pub fn found() -> String {
     let mut any = String::from("instr(plain(b.title), w.value)");
     for g in GROUPS.iter().filter(|g| g.name == "name") {
         let Group { names, link, to, .. } = g;
@@ -333,13 +333,6 @@ pub fn found(columns: &[Column]) -> String {
             any,
             " OR EXISTS (SELECT 1 FROM {link} l JOIN {names} x ON x.id = l.{to}
               WHERE l.book = b.id AND instr(plain(x.name), w.value))"
-        );
-    }
-    for c in columns.iter().filter(|c| matches!(c.kind.as_str(), "text" | "comments" | "enumeration")) {
-        let from = c.source();
-        add!(
-            any,
-            " OR EXISTS (SELECT 1 FROM {from} c WHERE c.book = b.id AND instr(plain(c.value), w.value))"
         );
     }
     format!("NOT EXISTS (SELECT 1 FROM json_each(:words) w WHERE NOT ifnull({any}, 0))")
@@ -438,7 +431,7 @@ impl Book {
     }
 }
 
-/// Calibre keeps commas in names as "|".
+/// Names have their commas as "|" in the library.
 pub fn shown(name: &str) -> String {
     name.replace('|', ",")
 }
@@ -446,25 +439,14 @@ pub fn shown(name: &str) -> String {
 /// Fills in what this reader did with the books: read, archived.
 pub fn mark(db: &Connection, me: &Me, books: &mut [Book]) -> Result<()> {
     let ids = ids(books);
-    let read: HashMap<i64, i64> = match me.read_column() {
-        None => rows(
-            db,
-            "SELECT book_id, read_status FROM book_read_link
-             WHERE user_id = :me AND book_id IN (SELECT value FROM json_each(:ids))",
-            me,
-            &[(":ids", &ids)],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?,
-        Some(n) => rows(
-            db,
-            &format!(
-                "SELECT book, value <> 0 FROM custom_column_{n} WHERE book IN (SELECT value FROM json_each(:ids))"
-            ),
-            me,
-            &[(":ids", &ids)],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?,
-    }
+    let read: HashMap<i64, i64> = rows(
+        db,
+        "SELECT book_id, read_status FROM book_read_link
+         WHERE user_id = :me AND book_id IN (SELECT value FROM json_each(:ids))",
+        me,
+        &[(":ids", &ids)],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?
     .into_iter()
     .collect();
     let archived: HashSet<i64> = rows(
@@ -517,112 +499,8 @@ fn ids(books: &[Book]) -> String {
 }
 
 /// The condition for books this reader finished (1 is "finished").
-pub fn finished(me: &Me) -> String {
-    match me.read_column() {
-        None => "b.id IN (SELECT book_id FROM book_read_link
-                 WHERE user_id = :me AND read_status = 1 AND book_id NOT NULL)"
-            .into(),
-        Some(n) => format!("b.id IN (SELECT book FROM custom_column_{n} WHERE value <> 0)"),
-    }
-}
-
-// ---------------------------------------------------------- custom columns
-
-/// A field the library's owner added in Calibre.
-#[derive(Clone, Debug)]
-pub struct Column {
-    pub id: i64,
-    pub label: String,
-    pub name: String,
-    pub kind: String,
-    /// Its values live in a table of their own, linked to books.
-    pub linked: bool,
-    pub multiple: bool,
-    pub editable: bool,
-    /// Calibre's notes on how to show it.
-    pub display: serde_json::Value,
-}
-
-/// The columns people see and edit. Computed ones and series of their own never
-/// were among them.
-pub fn columns(db: &Connection, me: &Me) -> Result<Vec<Column>> {
-    let sql =
-        "SELECT id, label, name, datatype, normalized, is_multiple, editable, display FROM custom_columns
-               WHERE datatype NOT IN ('composite', 'series') AND mark_for_delete = 0 ORDER BY id";
-    rows(db, sql, me, &[], |r| {
-        let display: String = r.get(7)?;
-        Ok(Column {
-            id: r.get(0)?,
-            label: r.get(1)?,
-            name: r.get(2)?,
-            kind: r.get(3)?,
-            linked: r.get(4)?,
-            multiple: r.get(5)?,
-            editable: r.get(6)?,
-            display: serde_json::from_str(&display).unwrap_or_default(),
-        })
-    })
-}
-
-/// The columns to show: without the one that only says "read".
-pub fn shown_columns(db: &Connection, me: &Me) -> Result<Vec<Column>> {
-    let mut all = columns(db, me)?;
-    all.retain(|c| Some(c.id) != me.read_column() && !me.set.ignored(&c.name));
-    Ok(all)
-}
-
-impl Column {
-    /// What the user chooses from, for "enumeration".
-    pub fn choices(&self) -> Vec<&str> {
-        self.display["enum_values"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect()
-    }
-
-    /// Book and value of every entry.
-    pub fn source(&self) -> String {
-        let n = self.id;
-        match self.linked {
-            true => format!(
-                "(SELECT l.book, c.value, c.id FROM books_custom_column_{n}_link l
-                  JOIN custom_column_{n} c ON c.id = l.value)"
-            ),
-            false => format!("(SELECT book, value, id FROM custom_column_{n})"),
-        }
-    }
-}
-
-/// A column's values for these books.
-pub fn values(db: &Connection, me: &Me, c: &Column, books: &[Book]) -> Result<HashMap<i64, Vec<Value>>> {
-    let sql = format!(
-        "SELECT book, value FROM {} WHERE book IN (SELECT value FROM json_each(:ids)) ORDER BY id",
-        c.source()
-    );
-    let mut out: HashMap<i64, Vec<Value>> = HashMap::new();
-    for (book, value) in rows(db, &sql, me, &[(":ids", &ids(books))], |r| Ok((r.get(0)?, r.get(1)?)))? {
-        out.entry(book).or_default().push(value);
-    }
-    Ok(out)
-}
-
-/// The columns with their values for one book.
-pub fn filled(db: &Connection, me: &Me, columns: Vec<Column>, b: &Book) -> Result<Vec<(Column, Vec<Value>)>> {
-    let one = std::slice::from_ref(b);
-    let of = |c: Column| Ok((values(db, me, &c, one)?.remove(&b.id).unwrap_or_default(), c));
-    columns.into_iter().map(of).map(|r| r.map(|(v, c)| (c, v))).collect()
-}
-
-/// A value as plain text. Comments are HTML and come as they are.
-pub fn written(c: &Column, value: &Value) -> String {
-    match (c.kind.as_str(), value) {
-        ("rating", Value::Integer(n)) => float(*n as f64 / 2.0),
-        ("bool", Value::Integer(n)) => (if *n != 0 { "✓" } else { "✕" }).into(),
-        ("datetime", Value::Text(t)) => date(moment(t)),
-        ("float", Value::Integer(n)) => float(*n as f64),
-        (_, Value::Text(t)) => t.trim().to_string(),
-        (_, Value::Integer(n)) => n.to_string(),
-        (_, Value::Real(x)) => float(*x),
-        _ => String::new(),
-    }
-}
+pub const FINISHED: &str = "b.id IN (SELECT book_id FROM book_read_link
+    WHERE user_id = :me AND read_status = 1 AND book_id NOT NULL)";
 
 // ------------------------------------------------------- numbers and dates
 
@@ -678,7 +556,7 @@ pub fn date(at: i64) -> String {
     format!("{} {}, {}", &d.month_name()[..3], d.day, d.year)
 }
 
-/// "2024-03-05", or nothing for Calibre's "no date".
+/// "2024-03-05", or nothing for "no date".
 pub fn day(at: i64) -> String {
     if at < DATED { String::new() } else { stamp(at)[..10].to_string() }
 }

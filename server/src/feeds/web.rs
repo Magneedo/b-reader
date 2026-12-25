@@ -44,14 +44,10 @@ pub struct Here<'a> {
 }
 
 impl<'a> Here<'a> {
-    /// None for an account that has no feeds yet.
-    fn of(me: Option<&'a Me>) -> Result<Option<Here<'a>>> {
+    fn of(me: Option<&'a Me>) -> Result<Here<'a>> {
         let app = crate::server().feeds;
         let name = match me {
-            Some(me) => match &me.feeds {
-                Some(name) => name.clone(),
-                None => return Ok(None),
-            },
+            Some(me) => me.feeds.clone(),
             None => {
                 let system = app.system()?;
                 if !system.get("allow_anonymous").yes() {
@@ -61,11 +57,8 @@ impl<'a> Here<'a> {
             }
         };
         let user = app.user(&name)?.ok_or(Status(404))?;
-        if !user.conf()?.get("enabled").yes() {
-            bail!(Status(403));
-        }
         let site = Site { stranger: me.is_none(), ..app.site(user)? };
-        Ok(Some(Here { app, me, site }))
+        Ok(Here { app, me, site })
     }
 
     /// Only the owner may change something.
@@ -80,7 +73,7 @@ impl<'a> Here<'a> {
     /// The address of a feed's picture.
     pub fn picture(&self, feed: &Feed) -> String {
         format!(
-            "<img class=\"mark\" src=\"/f.php?h={}\" alt=\"\" width=\"16\" height=\"16\" loading=\"lazy\">",
+            "<img class=\"mark\" src=\"/icon/{}\" alt=\"\" width=\"16\" height=\"16\" loading=\"lazy\">",
             icons::icon(&self.site.user, feed, &self.site.system)
         )
     }
@@ -93,7 +86,7 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
     }
     let parts = req.parts();
     let path: Vec<&str> = parts[1..].iter().map(String::as_str).collect();
-    let Some(here) = Here::of(me)? else { return begin(req, me.ok_or(Status(403))?) };
+    let here = Here::of(me)?;
     if !req.is_post() {
         return match path.as_slice() {
             [] => list(&here, req),
@@ -124,24 +117,6 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
         ["refresh"] => refresh(&here, req),
         _ => edit::act(&here, req, &path),
     }
-}
-
-/// An account that so far only has books.
-fn begin(req: &Req, me: &Me) -> Result<Res> {
-    if req.is_post() {
-        if req.path != "/feeds/start" {
-            bail!(Status(404));
-        }
-        // Signing in works with the password for the books.
-        let feeds = place::add(crate::server().feeds, &me.name, &util::token(32))?;
-        crate::server().accounts.save(&Me { feeds: Some(feeds), ..me.clone() })?;
-        return Ok(Res::redirect("/feeds"));
-    }
-    let body = empty("rss-feed", "You have no feeds yet.")
-        + "<div class=\"middle\">"
-        + &act("/feeds/start", "main", "add", "Start with feeds", "")
-        + "</div>";
-    Ok(web::page_with(Some(me), At::Feeds, "Feeds", &body, "feeds", &FILES))
 }
 
 pub fn form(req: &mut Req) -> Result<Form> {
@@ -653,8 +628,7 @@ pub fn fetched(here: &Here, which: Which) -> Result<String> {
 /// The feeds' part of the settings: sections as `<section class="box">`.
 pub fn section(me: &Me) -> Result<String> {
     match Here::of(Some(me)) {
-        Ok(Some(_)) => Ok(edit::section()),
-        Ok(None) => Ok(String::new()),
+        Ok(_) => Ok(edit::section()),
         Err(e) if e.downcast_ref::<Status>().is_some() => Ok(String::new()),
         Err(e) => Err(e),
     }
@@ -663,7 +637,7 @@ pub fn section(me: &Me) -> Result<String> {
 /// Articles for the search page, as `<li>` in its list.
 pub fn found(me: Option<&Me>, words: &str, most: i64) -> Result<String> {
     let here = match Here::of(me) {
-        Ok(Some(here)) => here,
+        Ok(here) => here,
         Err(e) if e.downcast_ref::<Status>().is_none() => return Err(e),
         _ => return Ok(String::new()),
     };
@@ -691,8 +665,8 @@ pub fn found(me: Option<&Me>, words: &str, most: i64) -> Result<String> {
 }
 
 /// Makes a place for the feeds of a new account and tells its folder.
-pub fn add(name: &str, word: &str) -> Result<Option<String>> {
-    place::add(crate::server().feeds, name, word).map(Some)
+pub fn add(name: &str) -> Result<String> {
+    place::add(crate::server().feeds, name)
 }
 
 /// Deletes the feeds of an account that goes.

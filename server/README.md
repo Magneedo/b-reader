@@ -4,7 +4,7 @@ Your books and feeds in the browser and in your reading apps, from a server of y
 
 ## What it is
 
-One program with one account for everything. It keeps a library in [Calibre](https://calibre-ebook.com)'s format and feeds in [FreshRSS](https://freshrss.org)'s, so it can take over the data of [Calibre-Web](https://github.com/janeczku/calibre-web) and FreshRSS as it is, and both can take it back.
+One program with one account for everything, and everything it keeps in one folder.
 
 - **Library.** Search, filters, shelves, uploads, details from Google Books and Open Library, merging, and conversion to KEPUB.
 - **Reading.** EPUB, KEPUB, CBZ, CBT and plain text in the browser, with highlights, notes and bookmarks; PDF and sound with the browser's own viewer and player.
@@ -43,9 +43,9 @@ The address can also be the path of a Unix socket. Without one the program liste
 
 | Path | Contents |
 | --- | --- |
-| `library/` | The Calibre library: `metadata.db`, and a folder for each author |
-| `books/` | `app.db`, as Calibre-Web keeps it: people, shelves, downloads, Kobo states, settings |
-| `feeds/` | The data folder of FreshRSS |
+| `library/` | The books: `metadata.db`, and a folder for each author |
+| `books/` | `app.db`: what people do with the books, shelves, Kobo states, settings |
+| `feeds/` | `config.json`, icons, and for each reader a folder with feeds, articles and settings |
 | `server.db` | Accounts, signed-in devices, and what the devices share |
 | `cache/` | Covers in smaller sizes; may be deleted at any time |
 
@@ -130,22 +130,6 @@ Started as root, the program becomes the owner of the data folder before it read
 | `LOCAL_NETWORK` | If set, feeds and details may come from addresses in your own network. Otherwise they are refused, so that no feed can make the server look around there. |
 | `KOBO_STORE` | Another address instead of Kobo's own store |
 
-## Moving
-
-**From Calibre-Web and FreshRSS.** Stop both. Copy, do not move:
-
-- your Calibre library to `library/`
-- Calibre-Web's configuration folder, with `app.db`, to `books/`
-- FreshRSS's `data` folder to `feeds/`. Only accounts that keep their articles in SQLite, FreshRSS's default, can be taken over.
-
-Any of the three may be missing, but not the library when `books/app.db` is there. The folder must belong to the user the program runs as.
-
-Everybody becomes an account, with their old names and passwords. If each side has a single administrator, those two become one; join others under Settings → Accounts. Apps go on with the passwords and keys they have, as long as the address stays the same. Old addresses of pages lead to the new ones.
-
-**What stays behind.** Sending books by mail, a library on Google Drive, signing in through LDAP, OAuth or a proxy's header, and conversions by Calibre; EPUB becomes KEPUB without it.
-
-**Back.** Stop the program and give the folders back. Highlights, places and favourites from B-Reader stay in `server.db`, which the old programs do not know.
-
 ## Apps
 
 | App | Address | Sign in with |
@@ -173,4 +157,4 @@ An administrator turns Kobo sync on under Settings → Library. How apps keep pl
 
 ## License
 
-GNU Affero General Public License, version 3 or later; see [LICENSE](LICENSE). Settings → About lists everything built in. Calibre, Calibre-Web, FreshRSS and Kobo belong to their owners, who have nothing to do with this program.
+GNU Affero General Public License, version 3 or later; see [LICENSE](LICENSE). Settings → About lists everything built in. Kobo belongs to its owner, who has nothing to do with this program.

@@ -259,12 +259,6 @@ impl Sync {
         Ok(all)
     }
 
-    /// Gives `to` all that `from` has, before two accounts become one.
-    pub fn join(&self, to: &Me, from: &Me) -> Result<()> {
-        let all = self.list(&format!("SELECT {COLUMNS} FROM sync WHERE me=?"), [from.id])?;
-        self.apply(to, &all).map(|_| ())
-    }
-
     /// "/sync" and "/sync/sign-in", for apps and for our own pages.
     pub fn serve(&self, req: &mut Req, accounts: &Accounts) -> Result<Res> {
         let door = match req.parts().get(1..) {
@@ -364,8 +358,8 @@ fn sign_in(req: &mut Req, accounts: &Accounts) -> Result<Res> {
         }
     };
     let open = crate::server().feeds.system()?.get("api_enabled").yes();
-    let feeds = me.feeds.filter(|_| open);
-    let out = json!({ "token": token, "books": me.books.is_some(), "feeds": feeds });
+    let feeds = open.then_some(me.feeds);
+    let out = json!({ "token": token, "books": true, "feeds": feeds });
     Ok(Res::json(&out).with("Cache-Control", "no-store"))
 }
 
@@ -492,8 +486,6 @@ mod tests {
             sync.answer(&b, &json!({ "changes": [at(9, "mark", "m", Value::Null)] })).unwrap();
             assert_eq!(sync.of(&a, BOOK).unwrap()[0].value["note"], "a");
             assert_eq!(sync.kind(&a, "mark").unwrap().len(), 1);
-            sync.join(&b, &a).unwrap();
-            assert_eq!(all(sync, &b)[0]["value"], Value::Null);
             sync.db().execute("DELETE FROM account WHERE id = 1", []).unwrap();
             assert_eq!((all(sync, &a).len(), all(sync, &b).len()), (0, 1));
         });

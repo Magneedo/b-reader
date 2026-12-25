@@ -1,17 +1,15 @@
-//! One account for books and feeds. Names, sign-ins and devices are kept in
-//! `server.db`; the passwords stay where Calibre-Web and FreshRSS look for them,
-//! so there is one truth and the old programs could go on at any time.
+//! One account for books and feeds: name, password, sign-ins and devices, all in
+//! `server.db`.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::books::Books;
 use crate::books::people;
-use crate::feeds::{Rss, crypt};
-use crate::http::{Req, Res, Status};
+use crate::feeds::crypt;
+use crate::http::{Req, Res};
 use crate::session::Keeper;
 use crate::{db, time, util};
 
@@ -29,9 +27,10 @@ const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS account (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password TEXT NOT NULL,                 -- its hash
     admin INTEGER NOT NULL DEFAULT 0,
-    books INTEGER UNIQUE,                   -- user.id in books/app.db
-    feeds TEXT UNIQUE,                      -- folder in feeds/users
+    books INTEGER NOT NULL UNIQUE,          -- user.id in books/app.db
+    feeds TEXT NOT NULL UNIQUE,             -- folder in feeds/users
     look TEXT NOT NULL DEFAULT '{}');       -- settings of the web app
 CREATE TABLE IF NOT EXISTS session (
     hash TEXT PRIMARY KEY,                  -- of the cookie or the token
@@ -50,9 +49,9 @@ pub struct Me {
     pub name: String,
     pub admin: bool,
     /// The user in books/app.db.
-    pub books: Option<i64>,
+    pub books: i64,
     /// The user's folder in feeds/users.
-    pub feeds: Option<String>,
+    pub feeds: String,
     /// What the web app remembers, as JSON.
     pub look: String,
 }
@@ -107,7 +106,7 @@ fn hash(token: &str) -> String {
 }
 
 impl Accounts {
-    pub fn load(data: &Path, books: &Books, feeds: &Rss) -> Result<Accounts> {
+    pub fn load(data: &Path) -> Result<Accounts> {
         let path = data.join("server.db");
         // Private from the start: whoever reads it knows who signs in.
         let mut how = std::fs::File::options();
@@ -124,52 +123,12 @@ impl Accounts {
             known: Mutex::default(),
             code: Mutex::default(),
         };
-        accounts.adopt(books, feeds)?;
         if !accounts.all()?.iter().any(|a| a.admin) {
             let code = util::token(10).to_uppercase();
             eprintln!("<5>There is no administrator yet. Open /sign-in and use this code: {code}");
             *lock(&accounts.code) = Some(code);
         }
         Ok(accounts)
-    }
-
-    /// Makes accounts for users that only one of the old programs knows, and
-    /// forgets those that are gone. Somebody alone on both sides is one person.
-    fn adopt(&self, books: &Books, feeds: &Rss) -> Result<()> {
-        let users = people::users(&*books.db()?)?;
-        let users: Vec<_> = users.into_iter().filter(|u| !u.guest()).collect();
-        let readers = feeds.names()?;
-        let mut db = lock(&self.db);
-        let db = db.transaction()?;
-        let first = !db.prepare("SELECT 1 FROM account")?.exists([])?;
-        let mut stmt = db.prepare(&format!("SELECT {FIELDS} FROM account"))?;
-        let known: Vec<Me> = stmt.query_map([], Me::row)?.collect::<rusqlite::Result<_>>()?;
-        drop(stmt);
-        for a in &known {
-            let user = a.books.and_then(|id| users.iter().find(|u| u.id == id));
-            let reader = a.feeds.as_ref().filter(|f| readers.contains(f));
-            let admin = user.map_or(a.admin, |u| u.may(people::ADMIN));
-            if user.is_none() && reader.is_none() {
-                db.execute("DELETE FROM account WHERE id = ?", [a.id])?;
-            } else if (user.map(|u| u.id), reader, admin) != (a.books, a.feeds.as_ref(), a.admin) {
-                let sql = "UPDATE account SET books = ?, feeds = ?, admin = ? WHERE id = ?";
-                db.execute(sql, params![user.map(|u| u.id), reader, admin, a.id])?;
-            }
-        }
-        let admins: Vec<_> = users.iter().filter(|u| u.may(people::ADMIN)).collect();
-        let same = first && admins.len() == 1 && readers.len() == 1;
-        for u in users.iter().filter(|u| !known.iter().any(|a| a.books == Some(u.id))) {
-            let admin = u.may(people::ADMIN);
-            let reader = readers.first().filter(|_| same && admin);
-            insert(&db, &u.name, admin, Some(u.id), reader.map(String::as_str))?;
-        }
-        for (i, name) in readers.iter().enumerate() {
-            if !same && !known.iter().any(|a| a.feeds.as_ref() == Some(name)) {
-                insert(&db, name, i == 0 && admins.is_empty(), None, Some(name))?;
-            }
-        }
-        db.commit()?;
-        Ok(())
     }
 
     pub fn all(&self) -> Result<Vec<Me>> {
@@ -183,15 +142,9 @@ impl Accounts {
         Ok(lock(&self.db).prepare_cached(&sql)?.query_row([id], Me::row).optional()?)
     }
 
-    /// The account a Calibre-Web user belongs to.
+    /// The account of a user in books/app.db.
     pub fn of_books(&self, user: i64) -> Result<Option<Me>> {
         let sql = format!("SELECT {FIELDS} FROM account WHERE books = ?");
-        Ok(lock(&self.db).prepare_cached(&sql)?.query_row([user], Me::row).optional()?)
-    }
-
-    /// The account a FreshRSS user belongs to.
-    pub fn of_feeds(&self, user: &str) -> Result<Option<Me>> {
-        let sql = format!("SELECT {FIELDS} FROM account WHERE feeds = ?");
         Ok(lock(&self.db).prepare_cached(&sql)?.query_row([user], Me::row).optional()?)
     }
 
@@ -244,71 +197,62 @@ impl Accounts {
     /// Whether an app may ask in this name, with its own token or the password.
     pub fn app(&self, req: &Req, name: &str, word: &str) -> Result<Option<Me>> {
         if let Some(me) = self.session(word, true)?
-            && self.called(name)?.iter().any(|w| w.0.id == me.id)
+            && me.name.to_lowercase() == name.trim().to_lowercase()
         {
             return Ok(Some(me));
         }
         self.check(req, name, word)
     }
 
-    /// Who the name can mean, with the passwords that count for each: that of
-    /// the account, or the one either old program knows.
-    fn called(&self, name: &str) -> Result<Vec<(Me, String)>> {
-        let app = crate::server();
-        let name = name.trim();
-        let books = |id: i64| -> Result<Option<people::User>> { people::user(&*app.books.db()?, id) };
-        let user = people::named(&*app.books.db()?, name)?.filter(|u| !u.guest());
-        let reader = app.feeds.user(name)?.map(|u| u.name.clone());
-        let mut who: Vec<(Me, String)> = vec![];
-        for me in self.all()? {
-            let own = me.name.to_lowercase() == name.to_lowercase();
-            if me.books.is_some() && (own || user.as_ref().map(|u| u.id) == me.books) {
-                let stored = books(me.books.unwrap_or(0))?.map(|u| u.password).unwrap_or_default();
-                who.push((me.clone(), stored));
-            }
-            if let Some(feeds) = &me.feeds
-                && (own || reader == me.feeds)
-                && let Some(user) = app.feeds.user(feeds)?
-                && user.conf()?.get("enabled").yes()
-            {
-                who.push((me.clone(), user.conf()?.get("passwordHash").text()));
-            }
-        }
-        Ok(who)
+    /// The account of that name, whatever its capitals, and the hash of its
+    /// password.
+    fn called(&self, name: &str) -> Result<Option<(Me, String)>> {
+        let name = name.trim().to_lowercase();
+        let Some(me) = self.all()?.into_iter().find(|a| a.name.to_lowercase() == name) else {
+            return Ok(None);
+        };
+        let sql = "SELECT password FROM account WHERE id = ?";
+        let stored = lock(&self.db).query_row(sql, [me.id], |r| r.get(0))?;
+        Ok(Some((me, stored)))
     }
 
     /// Whether the password belongs to the name. An app's token does not count:
     /// whoever has one could make themselves at home with it. Whoever guesses
     /// too often gets 429.
     pub fn check(&self, req: &Req, name: &str, word: &str) -> Result<Option<Me>> {
-        let (name, who) = (name.trim(), self.called(name)?);
-        let sum = |stored: &str| hash(&format!("{name}\0{word}\0{stored}"));
         // Before anything else: a known password is a guess like any other.
         let _turn = self.keeper.may_try(req.from())?;
-        // Apps ask for many things at once; the first of them was right.
-        let now = time::now();
-        lock(&self.known).retain(|k| k.1 > now);
-        let known = |stored: &str| lock(&self.known).iter().any(|k| k.0 == sum(stored));
-        if let Some((me, _)) = who.iter().find(|w| known(&w.1)) {
-            return Ok(Some(me.clone()));
-        }
-        for (me, stored) in &who {
-            if people::fits(stored, word) || stored.starts_with("$2") && crypt::fits(word, stored) {
-                self.keeper.welcome(req.from());
-                let mut known = lock(&self.known);
-                if known.len() >= KNOWN {
-                    known.remove(0);
-                }
-                known.push((sum(stored), now + FRESH));
-                return Ok(Some(me.clone()));
-            }
-        }
-        if who.is_empty() {
+        let Some((me, stored)) = self.called(name)? else {
             // As slow as for a name that exists.
             people::hashed(word)?;
+            self.keeper.refused(req.from());
+            return Ok(None);
+        };
+        // Apps ask for many things at once; the first of them was right.
+        let (sum, now) = (hash(&format!("{}\0{word}\0{stored}", me.id)), time::now());
+        {
+            let mut known = lock(&self.known);
+            known.retain(|k| k.1 > now);
+            if known.iter().any(|k| k.0 == sum) {
+                return Ok(Some(me));
+            }
         }
-        self.keeper.refused(req.from());
-        Ok(None)
+        // Accounts that came from elsewhere have a bcrypt hash until they sign in.
+        let right = people::fits(&stored, word) || stored.starts_with("$2") && crypt::fits(word, &stored);
+        if !right {
+            self.keeper.refused(req.from());
+            return Ok(None);
+        }
+        self.keeper.welcome(req.from());
+        if stored.starts_with("$2") {
+            self.set_password(&me, word)?;
+        }
+        let mut known = lock(&self.known);
+        if known.len() >= KNOWN {
+            known.remove(0);
+        }
+        known.push((sum, now + FRESH));
+        Ok(Some(me))
     }
 
     // -------------------------------------------------------------- signing in
@@ -382,9 +326,13 @@ impl Accounts {
 
     // ------------------------------------------------------------- changing
 
-    /// A new account around a user of either old program.
-    pub fn add(&self, name: &str, admin: bool, books: Option<i64>, feeds: Option<&str>) -> Result<Me> {
-        let id = insert(&lock(&self.db), name, admin, books, feeds)?;
+    pub fn add(&self, name: &str, word: &str, admin: bool, books: i64, feeds: &str) -> Result<Me> {
+        let hashed = people::hashed(word)?;
+        let db = lock(&self.db);
+        let sql = "INSERT INTO account (name, password, admin, books, feeds) VALUES (?, ?, ?, ?, ?)";
+        db.execute(sql, params![name, hashed, admin, books, feeds])?;
+        let id = db.last_insert_rowid();
+        drop(db);
         self.get(id)?.context("the account is gone")
     }
 
@@ -393,10 +341,10 @@ impl Accounts {
         Ok(!self.all()?.iter().any(|a| a.id != but && a.name.to_lowercase() == name))
     }
 
-    /// Writes back what may change: name, rights, both sides and the look.
+    /// Writes back what may change: name and rights.
     pub fn save(&self, me: &Me) -> Result<()> {
-        let sql = "UPDATE account SET name = ?, admin = ?, books = ?, feeds = ?, look = ? WHERE id = ?";
-        lock(&self.db).execute(sql, params![me.name, me.admin, me.books, me.feeds, me.look, me.id])?;
+        let sql = "UPDATE account SET name = ?, admin = ? WHERE id = ?";
+        lock(&self.db).execute(sql, params![me.name, me.admin, me.id])?;
         Ok(())
     }
 
@@ -412,38 +360,10 @@ impl Accounts {
         Ok(())
     }
 
-    /// Makes two accounts one: `to` gets the side it lacks from `from`.
-    pub fn join(&self, to: &Me, from: &Me) -> Result<()> {
-        if to.id == from.id
-            || to.books.is_some() == from.books.is_some()
-            || to.feeds.is_some() == from.feeds.is_some()
-        {
-            bail!(Status(400));
-        }
-        crate::server().sync.join(to, from)?;
-        let mut db = lock(&self.db);
-        let db = db.transaction()?;
-        db.execute("DELETE FROM account WHERE id = ?", [from.id])?;
-        let sql = "UPDATE account SET books = ifnull(books, ?), feeds = ifnull(feeds, ?) WHERE id = ?";
-        db.execute(sql, params![from.books, from.feeds, to.id])?;
-        Ok(db.commit()?)
-    }
-
-    /// Writes a new password where both old programs look.
     pub fn set_password(&self, me: &Me, word: &str) -> Result<()> {
         lock(&self.known).clear();
-        let app = crate::server();
-        if let Some(id) = me.books {
-            let hashed = people::hashed(word)?;
-            let db = app.books.db()?;
-            db.execute("UPDATE user SET password = ? WHERE id = ?", params![hashed, id])?;
-            db.commit()?;
-        }
-        if let Some(name) = &me.feeds {
-            let user = app.feeds.user(name)?.ok_or(Status(404))?;
-            let hashed = crypt::hash(word).context("the password cannot be stored")?;
-            user.change(|all| all.put("passwordHash", hashed))?;
-        }
+        let sql = "UPDATE account SET password = ? WHERE id = ?";
+        lock(&self.db).execute(sql, params![people::hashed(word)?, me.id])?;
         Ok(())
     }
 
@@ -468,18 +388,6 @@ impl Accounts {
     pub fn settled(&self) {
         *lock(&self.code) = None;
     }
-}
-
-/// The name may be taken by somebody the other old program knows.
-fn insert(db: &Connection, name: &str, admin: bool, books: Option<i64>, feeds: Option<&str>) -> Result<i64> {
-    let sql =
-        "INSERT INTO account (name, admin, books, feeds) VALUES (?, ?, ?, ?) ON CONFLICT (name) DO NOTHING";
-    for more in ["", " (feeds)", " (feeds 2)", " (feeds 3)"] {
-        if db.execute(sql, params![format!("{name}{more}"), admin, books, feeds])? > 0 {
-            return Ok(db.last_insert_rowid());
-        }
-    }
-    bail!("there is no name left for {name}")
 }
 
 /// "Firefox on Linux", as far as a browser says so.

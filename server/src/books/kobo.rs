@@ -361,10 +361,10 @@ impl Books {
         Ok(answer(&json!({"RequestResult": "Success", "UpdateResults": [result]})))
     }
 
-    /// What the rows of Calibre-Web know better than the other devices of this
-    /// account: finished books, and where a Kobo is.
+    /// What the library knows better than the other devices of this account:
+    /// finished books, and where a Kobo is.
     pub fn news(&self, account: &accounts::Me, only: Option<i64>) -> Result<Vec<Change>> {
-        let (Some(user), Some(me)) = (account.books, &self.who(Some(account))?) else { return Ok(vec![]) };
+        let Some(me) = &self.who(Some(account))? else { return Ok(vec![]) };
         let sql = "SELECT 'book:' || lower(b.uuid) AS doc, r.read_status, r.last_modified, m.last_modified,
                 m.progress_percent, m.content_source_progress_percent, m.location_value, m.location_type,
                 m.location_source, f.value, f.at, p.at, b.id, m.progress_percent NOT NULL
@@ -376,7 +376,7 @@ impl Books {
             WHERE r.user_id = ?2 AND (?3 IS NULL OR r.book_id = ?3)";
         let db = self.db()?;
         let mut stmt = db.prepare_cached(sql)?;
-        let mut rows = stmt.query(params![account.id, user, only])?;
+        let mut rows = stmt.query(params![account.id, account.books, only])?;
         let (mut out, mut places) = (vec![], vec![]);
         while let Some(r) = rows.next()? {
             let doc: String = r.get(0)?;
@@ -808,14 +808,6 @@ pub fn begin(db: &Connection, user: i64, book: i64) -> Result<()> {
 /// Marks a book as read or not; None turns it round. The reader hears of it at
 /// its next sync.
 pub fn read(db: &Connection, me: &Me, book: i64, read: Option<bool>) -> Result<()> {
-    if let Some(n) = me.read_column() {
-        let sql = format!("SELECT value <> 0 FROM custom_column_{n} WHERE book = ?");
-        let now: Option<bool> = db.query_row(&sql, [book], |r| r.get(0)).optional()?.flatten();
-        db.execute(&format!("DELETE FROM custom_column_{n} WHERE book = ?"), [book])?;
-        let sql = format!("INSERT INTO custom_column_{n} (book, value) VALUES (?, ?)");
-        db.execute(&sql, params![book, read.unwrap_or(!now.unwrap_or(false))])?;
-        return Ok(());
-    }
     begin(db, me.user.id, book)?;
     let at = stamp(now());
     db.execute(

@@ -21,8 +21,8 @@ pub fn serve(app: &Rss, req: &mut Req) -> Result<Res> {
     Ok(guarded(res.unwrap_or_else(|e| refusal(&e))))
 }
 
-/// Writes JSON the way PHP does unless told otherwise. Letters and slashes only
-/// stand inside of strings.
+/// Writes JSON in plain ASCII with "\/" for slashes, as those apps know it.
+/// Slashes and other letters only stand inside of strings.
 fn ascii(json: &str) -> String {
     let mut out = String::with_capacity(json.len() + json.len() / 8);
     for c in json.chars() {
@@ -152,19 +152,14 @@ fn answer(app: &Rss, req: &mut Req) -> Result<String> {
     Ok(out.json())
 }
 
-/// Whose key this is. A file under its name says so.
+/// Whose key this is.
 fn user(app: &Rss, req: &Req, key: &str) -> Result<Option<Arc<User>>> {
     if key.is_empty() || key.len() > 128 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(None);
     }
     let _turn = app.keeper.may_try(req.from())?;
-    if let Ok(name) = std::fs::read_to_string(app.fever_key(key)?)
-        && let Some(user) = app.user(name.trim())?
-    {
-        let conf = user.conf()?;
-        if conf.get("enabled").yes() && util::same(conf.get("feverKey").str(), key) {
-            return Ok(Some(user));
-        }
+    if let Some(user) = app.fever(key)? {
+        return Ok(Some(user));
     }
     app.keeper.refused(req.from());
     Ok(None)

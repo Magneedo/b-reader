@@ -1,9 +1,8 @@
 //! The library: pages to browse, read and edit it, catalogues for reading apps
 //! (OPDS) and the sync of Kobo readers.
 //!
-//! The library is Calibre's, and `app.db` beside it is what Calibre-Web kept:
-//! accounts, shelves and reading states. Both stay as they were, so the old
-//! program could go on at any time.
+//! The library is `metadata.db` and a folder for each author. `app.db` has what
+//! people do with it: shelves, reading states and settings.
 
 pub mod admin;
 mod audio;
@@ -50,7 +49,6 @@ use crate::{db, util};
 use people::User;
 
 pub struct Books {
-    /// Calibre's library.
     library: PathBuf,
     /// Ours: small covers, temporary files.
     cache: PathBuf,
@@ -68,16 +66,14 @@ struct Open {
     file: (u64, u64),
 }
 
-/// The settings of the old program that still mean something.
+/// What an administrator set.
 #[derive(Clone, Default)]
 pub struct Settings {
     pub name: String,
     pub per_page: i64,
     pub random: i64,
     pub authors_max: usize,
-    pub read_column: i64,
     pub articles: Vec<String>,
-    pub ignore: String,
     pub uploading: bool,
     pub anonymous: bool,
     pub registration: bool,
@@ -93,11 +89,6 @@ pub struct Settings {
     pub language: String,
     pub denied_tags: String,
     pub allowed_tags: String,
-    pub denied_values: String,
-    pub allowed_values: String,
-    pub restricted_column: i64,
-    /// Where the values of the restricted column are.
-    pub limited: Option<String>,
     pub google_key: String,
     pub policy: bool,
     pub password_length: i64,
@@ -154,7 +145,7 @@ fn open(config: &Path, library: &Path, own: &Path) -> Result<Open> {
     db.execute_batch("PRAGMA lib.mmap_size = 0; PRAGMA lib.synchronous = NORMAL;")?;
     let (pure, any) = (FunctionFlags::SQLITE_DETERMINISTIC, FunctionFlags::empty());
     db.create_scalar_function("plain", 1, pure, |c| Ok(c.get_raw(0).as_str_or_null()?.map(library::plain)))?;
-    // Calibre's triggers call these two.
+    // The library's triggers call these two.
     db.create_scalar_function("uuid4", 0, any, |_| Ok(uuid4()))?;
     db.create_scalar_function("title_sort", 1, pure, |c| c.get::<Option<String>>(0))?;
     Ok(Open { db, file: (info.dev(), info.ino()) })
@@ -188,14 +179,12 @@ impl Settings {
             _ => or,
         };
         let on = |name: &str| number(name, 0) != 0;
-        let mut set = Settings {
-            name: text("config_calibre_web_title"),
+        Ok(Settings {
+            name: text("config_title"),
             per_page: number("config_books_per_page", 60).clamp(1, 500),
             random: number("config_random_books", 4).clamp(0, 60),
             authors_max: number("config_authors_max", 0).max(0) as usize,
-            read_column: number("config_read_column", 0),
             articles: articles(&text("config_title_regex")),
-            ignore: text("config_columns_to_ignore"),
             uploading: on("config_uploading"),
             anonymous: on("config_anonbrowse"),
             registration: on("config_public_reg"),
@@ -209,10 +198,6 @@ impl Settings {
             language: text("config_default_language"),
             denied_tags: text("config_denied_tags"),
             allowed_tags: text("config_allowed_tags"),
-            denied_values: text("config_denied_column_value"),
-            allowed_values: text("config_allowed_column_value"),
-            restricted_column: number("config_restricted_column", 0),
-            limited: None,
             google_key: text("config_googlebooks_api_key"),
             policy: on("config_password_policy"),
             password_length: number("config_password_min_length", 8),
@@ -221,33 +206,17 @@ impl Settings {
             password_upper: on("config_password_upper"),
             password_letter: on("config_password_character"),
             password_special: on("config_password_special"),
-        };
-        // Columns that are gone from the library count for nothing.
-        let nobody = Me::nobody(Arc::default());
-        let columns = library::columns(db, &nobody)?;
-        if !columns.iter().any(|c| c.id == set.read_column && c.kind == "bool" && !c.linked) {
-            set.read_column = 0;
-        }
-        let limited = columns.iter().find(|c| c.id == set.restricted_column);
-        set.limited = limited.map(|c| c.source());
-        Ok(set)
+        })
     }
 
-    /// Whether the owner hides this column. The setting is a pattern like
-    /// "Internal|Old.*".
-    pub fn ignored(&self, name: &str) -> bool {
-        let words = self.ignore.trim_matches(['^', '$', '(', ')']).split('|').filter(|w| !w.is_empty());
-        words.into_iter().any(|w| name.starts_with(w.trim_end_matches(['.', '*'])))
-    }
-
-    /// The name on the pages. The old program's own name says nothing here.
+    /// The name on the pages.
     pub fn title(&self) -> &str {
-        if matches!(self.name.as_str(), "" | "Calibre-Web") { "Books" } else { &self.name }
+        if self.name.is_empty() { "Books" } else { &self.name }
     }
 }
 
 impl Settings {
-    /// "A,The,L'" as the rule the old program reads.
+    /// "A,The,L'" as a rule.
     pub fn rule(words: &str) -> String {
         let quoted = |w: &str| -> String {
             w.chars().flat_map(|c| [(!c.is_alphanumeric()).then_some('\\'), Some(c)]).flatten().collect()
@@ -326,7 +295,7 @@ impl Books {
         let set = self.settings();
         let db = self.db()?;
         if let Some(me) = me
-            && let Some(user) = me.books.map_or(Ok(None), |id| people::user(&db, id))?
+            && let Some(user) = people::user(&db, me.books)?
         {
             return Ok(Some(Me::new(user, set).with(me)));
         }
@@ -371,13 +340,11 @@ impl Books {
         let parts = req.parts();
         let path: Vec<&str> = parts.iter().map(String::as_str).collect();
         match path.as_slice() {
-            ["ajax", "book", uuid] | ["ajax", "book", uuid, _] => return self.companion(req, uuid),
-            ["favicon.ico"] | ["static", "favicon.ico"] => {
+            ["favicon.ico"] => {
                 return Ok(
                     Res::new(200, "image/x-icon", ICON).with("Cache-Control", "public, max-age=604800")
                 );
             }
-            ["static", "generic_cover.jpg"] => return Ok(Res::new(200, "image/jpeg", files::NO_COVER)),
             ["robots.txt"] => return Ok(Res::text("User-agent: *\nDisallow: /\n")),
             _ => {}
         }
@@ -389,22 +356,14 @@ impl Books {
     fn page_for(self: &Arc<Self>, req: &mut Req, me: &Me, path: &[&str]) -> Result<Res> {
         use files::{Client, Which};
         match path {
-            ["cover", id] => return self.cover(req, me, Which::Id(number(id)?), "og"),
-            ["cover", id, size] => return self.cover(req, me, Which::Id(number(id)?), size),
+            ["cover", id] => self.cover(req, me, Which::Id(number(id)?), "og"),
+            ["cover", id, size] => self.cover(req, me, Which::Id(number(id)?), size),
             ["download", id, format, ..] if id.parse::<i64>().is_ok() => {
-                return self.download(req, me, number(id)?, format, Client::Browser);
+                self.download(req, me, number(id)?, format, Client::Browser)
             }
-            ["library", rest @ ..] => return self.library(req, me, rest),
-            // The old reader's address ended in the format.
-            ["read", id, format] if format.bytes().any(|b| b.is_ascii_lowercase()) => {
-                return Ok(Res::redirect(format!("/read/{id}/{}", format.to_uppercase())));
-            }
-            ["read", rest @ ..] => return self.read(req, me, rest),
-            _ => {}
-        }
-        match pages::moved(req, path) {
-            Some(to) => Ok(Res::redirect(to)),
-            None => bail!(Status(404)),
+            ["library", rest @ ..] => self.library(req, me, rest),
+            ["read", rest @ ..] => self.read(req, me, rest),
+            _ => bail!(Status(404)),
         }
     }
 
@@ -472,8 +431,7 @@ impl Books {
         crate::server().apply(account, &changes)
     }
 
-    /// Hears what devices say: finished books are marked where Calibre-Web
-    /// marks them.
+    /// Hears what devices say, and marks finished books here too.
     pub fn told(&self, me: &accounts::Me, news: &[Change]) -> Result<()> {
         let news: Vec<&Change> =
             news.iter().filter(|n| n.kind == "finished" && n.doc.starts_with("book:")).collect();

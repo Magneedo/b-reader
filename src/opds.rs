@@ -135,7 +135,7 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
             let attr = |name| doc.attr(link, name).unwrap_or("");
             let (rel, kind) = (attr("rel"), attr("type"));
             if rel.starts_with("http://opds-spec.org/acquisition") {
-                // Calibre-Web also offers Kobo's EPUB variant under the same type.
+                // B-Reader Server also offers Kobo's EPUB variant under the same type.
                 let kind = match attr("title") {
                     "KEPUB" => "application/kepub+zip",
                     _ => kind,
@@ -156,7 +156,7 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
         }
         let first = |name| named(entry, name).next().map(|n| spaced(doc, n));
         let body = first("content").or(first("summary")).unwrap_or_default();
-        // Calibre-Web writes the series as a "SERIES: name [n]" line of the description.
+        // B-Reader Server writes the series as a "SERIES: name [n]" line of the description.
         let (mut series, mut description) = (String::new(), vec![]);
         for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
             match line.strip_prefix("SERIES:") {
@@ -475,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_calibre_web() {
+    fn parses_a_catalog() {
         let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <link rel="start" href="/opds" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>

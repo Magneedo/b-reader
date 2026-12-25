@@ -149,11 +149,11 @@ impl Rss {
     }
 
     pub fn system(&self) -> Result<Arc<Conf>> {
-        current(&self.system, &self.data.join("config.php"), conf::SYSTEM)
+        current(&self.system, &self.data.join("config.json"), conf::SYSTEM)
     }
 
     pub fn change(&self, how: impl FnOnce(&mut Val)) -> Result<()> {
-        change(&self.system, &self.data.join("config.php"), conf::SYSTEM, how)
+        change(&self.system, &self.data.join("config.json"), conf::SYSTEM, how)
     }
 
     /// Everybody who has a place here, the usual user first.
@@ -177,7 +177,7 @@ impl Rss {
         }
         let mut users = lock(&self.users);
         let dir = self.data.join("users").join(name);
-        if !dir.join("config.php").exists() && !dir.join("config.php.bak.php").exists() {
+        if !dir.join("config.json").exists() && !dir.join("config.json.bak").exists() {
             users.remove(name);
             return Ok(None);
         }
@@ -204,35 +204,16 @@ impl Rss {
         Ok(Site { user, conf, system, zone, stranger: false })
     }
 
-    /// Whose lists somebody may read: their own when they are signed in or have
-    /// the token for them, or the usual user's when everybody may read.
-    pub fn guest(&self, req: &Req, args: &Args) -> Result<Option<Site>> {
-        let system = self.system()?;
-        let usual = system.get("default_user").str();
-        let enabled = |u: &Arc<User>| u.conf().is_ok_and(|c| c.get("enabled").yes());
-        let own = crate::server().accounts.visitor(req)?.and_then(|me| me.feeds);
-        if let Some(user) = own.map_or(Ok(None), |name| self.user(&name))?.filter(enabled) {
-            return Ok(Some(self.site(user)?));
+    /// Whose key for the Fever interface this is.
+    pub fn fever(&self, key: &str) -> Result<Option<Arc<User>>> {
+        for name in self.names()?.iter().filter(|_| !key.is_empty()) {
+            if let Some(user) = self.user(name)?
+                && util::same(user.conf()?.get("feverKey").str(), key)
+            {
+                return Ok(Some(user));
+            }
         }
-        let (name, token) = (args.get("user"), args.get("token"));
-        if !token.is_empty()
-            && let Some(user) = self.user(name)?.filter(enabled)
-            && util::same(user.conf()?.get("token").str(), token)
-        {
-            return Ok(Some(self.site(user)?));
-        }
-        let open = system.get("allow_anonymous").yes() || system.get("auth_type").str() == "none";
-        if !open || !(name.is_empty() || name == usual) {
-            return Ok(None);
-        }
-        let user = self.user(usual)?.filter(enabled);
-        user.map(|user| Ok(Site { stranger: true, ..self.site(user)? })).transpose()
-    }
-
-    /// The file that names the owner of a Fever key.
-    pub fn fever_key(&self, key: &str) -> Result<PathBuf> {
-        let salt = util::sha1(self.system()?.get("salt").str().as_bytes());
-        Ok(self.data.join(format!("fever/.key-{salt}-{key}.txt")))
+        Ok(None)
     }
 }
 
@@ -250,11 +231,11 @@ impl Site {
 
 impl User {
     pub fn conf(&self) -> Result<Arc<Conf>> {
-        current(&self.conf, &self.dir.join("config.php"), conf::USER)
+        current(&self.conf, &self.dir.join("config.json"), conf::USER)
     }
 
     pub fn change(&self, how: impl FnOnce(&mut Val)) -> Result<()> {
-        change(&self.conf, &self.dir.join("config.php"), conf::USER, how)
+        change(&self.conf, &self.dir.join("config.json"), conf::USER, how)
     }
 
     pub fn db(&self) -> MutexGuard<'_, Connection> {
@@ -267,9 +248,8 @@ impl App for &'static Rss {
         match req.path.as_str() {
             path if path.starts_with("/api/greader.php") => greader::serve(self, req),
             "/api/fever.php" => fever::serve(self, req),
-            path if path.starts_with("/api/query.php") => share::query(self, req),
-            "/i" | "/i/" => page(self, req),
-            "/f.php" => icons::serve(self, req),
+            "/api/query" => share::query(self, req),
+            path if path.starts_with("/icon/") => icons::serve(self, req),
             _ => bail!(Status(404)),
         }
     }
@@ -277,29 +257,6 @@ impl App for &'static Rss {
     /// The feeds want their rounds.
     fn may_rest(&self) -> bool {
         false
-    }
-}
-
-fn page(app: &Rss, req: &mut Req) -> Result<Res> {
-    let args = Args(req.args());
-    let Some(site) = app.guest(req, &args)? else { bail!(Status(403)) };
-    let (tree, labels) = {
-        let db = site.user.db();
-        (site.tree(&db)?, store::labels(&db)?)
-    };
-    let view = view::View::of(&site, &args, &tree, &labels)?;
-    match args.get("a") {
-        "opml" => Ok(greader::guarded(share::feeds(&site, view.of, tree)?)),
-        "rss" => {
-            let base = req.origin();
-            let name = site.system.get("title").str();
-            let title = if view.name.is_empty() { name.into() } else { format!("{} | {name}", view.name) };
-            let (page, own) = (format!("{base}/i/"), format!("{base}/i/?{}", req.query));
-            let about = view.about.clone();
-            let front = share::Front { title, about, page, own, ..Default::default() };
-            Ok(greader::guarded(share::rss(&site, &view, front)?))
-        }
-        _ => bail!(Status(404)),
     }
 }
 
@@ -391,7 +348,7 @@ mod tests {
         assert!(
             hash.starts_with("$2y$09$") && crypt::fits("päss word", &hash) && !crypt::fits("päss", &hash)
         );
-        // Made by PHP.
+        // Made elsewhere.
         let known = "$2y$07$BCryptRequires22Chrcte/VlQH0piJtjXl.0t1XkA8pw9dMXTpOq";
         for kind in ["$2y$", "$2a$", "$2b$"] {
             assert!(crypt::fits("rasmuslerdorf", &known.replace("$2y$", kind)), "{kind}");
