@@ -1,5 +1,7 @@
 //! Web addresses: links as seen from the page they are on.
 
+use std::net::IpAddr;
+
 /// The parts of an http or https address. `path` may be empty.
 struct Parts<'a> {
     https: bool,
@@ -56,6 +58,31 @@ pub fn origin(url: &str) -> Option<(bool, String, u16)> {
         port => port.parse().ok()?,
     };
     Some((p.https, p.host.to_lowercase(), port))
+}
+
+/// Whether the internet does not lead to a host: this machine, a home, a VPN.
+pub fn is_near(host: &str) -> bool {
+    const ENDS: [&str; 6] = [
+        ".localhost",
+        ".local",
+        ".lan",
+        ".internal",
+        ".home.arpa",
+        ".ts.net",
+    ];
+    match host.trim_matches(['[', ']']).parse() {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || a == 100 && b & 0xc0 == 64
+        }
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => {
+            let number = host.starts_with(|c: char| c.is_ascii_digit());
+            !host.contains('.') && !number || ENDS.iter().any(|end| host.ends_with(end))
+        }
+    }
 }
 
 pub fn host(url: &str) -> Option<String> {

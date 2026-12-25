@@ -32,5 +32,11 @@ scripts/licenses.py "aarch64-apple-ios$kind" > "$app/licenses.txt"
 
 ipa=$PWD/dist/b-reader-$version-unsigned.ipa
 rm -f "$ipa"
-(cd build/ios && zip -qr9X "$ipa" Payload)
+cd build/ios
+if command -v 7z > /dev/null; then
+  # The same format, some 3 % smaller.
+  7z a -tzip -mx=9 -mfb=258 -mpass=15 "$ipa" Payload > /dev/null
+else
+  zip -qr9X "$ipa" Payload
+fi
 ls -l "$ipa"

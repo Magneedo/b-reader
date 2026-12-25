@@ -16,8 +16,19 @@ pub struct Page {
     password: Field,
     export: String,
     syncing: bool,
+    server: SignIn,
     /// The licenses of everything built in, while they are shown.
     licenses: Option<Vec<String>>,
+}
+
+/// Address, name and password for a B-Reader Server.
+#[derive(Default)]
+struct SignIn {
+    url: Field,
+    name: Field,
+    password: Field,
+    busy: bool,
+    error: String,
 }
 
 impl Page {
@@ -31,6 +42,16 @@ impl Page {
             self.user.set(&get("opds_user"));
             self.password.set(&get("opds_password"));
             self.export = get("export_dir");
+        }
+    }
+}
+
+impl Page {
+    /// Fills in who was signed in, for the password to be typed once more.
+    pub fn sign_in_again(&mut self) {
+        if let Some((user, url)) = crate::sync::account() {
+            self.server.url.set(&url);
+            self.server.name.set(&user);
         }
     }
 }
@@ -72,8 +93,11 @@ impl App {
         ui.scroll_free(ui.id("settings"), r, |ui, r| {
             let mut c = Column::new(middle(r, 640.0).inset(16.0, 0.0));
             c.y += 16.0;
-            self.section(ui, &mut c, "Feeds", Self::feeds_section);
-            self.section(ui, &mut c, "Book server", Self::server_section);
+            self.section(ui, &mut c, "B-Reader Server", Self::sync_section);
+            if self.sync.account.is_none() {
+                self.section(ui, &mut c, "Feeds", Self::feeds_section);
+                self.section(ui, &mut c, "Book server", Self::server_section);
+            }
             self.section(ui, &mut c, "Appearance", Self::appearance_section);
             if !ui.phone {
                 self.section(ui, &mut c, "Highlights", Self::export_section);
@@ -102,6 +126,132 @@ impl App {
         c.y = inner.y + 18.0;
         ui.border(rect(c.r.x, from, c.r.w, c.y - from), 12.0, LINE, BORDER);
         c.y += 16.0;
+    }
+
+    fn sync_section(&mut self, ui: &mut Ui, c: &mut Column) {
+        let Some((user, url)) = &self.sync.account else {
+            let text = "Feeds, books, reading places, highlights and favorites in one, the same on every device. Your password is not kept.";
+            c.y += ui.paragraph(c.rest(), text, BODY, DIM, 5) + 18.0;
+            return self.server_form(ui, c);
+        };
+        let when = db::setting("synced").and_then(|s| s.parse().ok());
+        let text = format!(
+            "Signed in as {user} at {}. {}",
+            host(url),
+            match (&self.sync.error, when) {
+                _ if self.sync.refused =>
+                    "The server does not know this device any more. Changes are kept: sign in again to send them.".into(),
+                (Some(e), _) => format!("Not synced: {e}. Changes are kept and sent later."),
+                (None, Some(when)) => match super::feeds::ago(when) {
+                    now if now == "0m" => "Synced just now.".into(),
+                    ago => format!("Last synced: {ago}."),
+                },
+                _ => String::new(),
+            }
+        );
+        c.y += ui.paragraph(c.rest(), &text, BODY, TEXT, 5) + 12.0;
+        if self.sync.refused {
+            c.y += 6.0;
+            self.server_form(ui, c);
+            c.y += 12.0;
+        }
+        let mut wrap = Wrap::new(c.rest(), 40.0);
+        match wrap.buttons(ui, &["Sync now", "Sign out"], Kind_::Outlined) {
+            Some(0) => {
+                self.sync_in(0.0);
+                self.feeds.sync();
+                self.sync_library(false);
+                ui.again();
+            }
+            Some(_) => {
+                let text = "Sign out? Feeds are removed from this device. Books, places, highlights and notes stay.";
+                ui.ask(dialog_id("leave"), text, "Sign out");
+            }
+            None => {}
+        }
+        if ui.chosen(dialog_id("leave")).is_some() {
+            action(crate::sync::sign_out, |app, result| {
+                if let Err(e) = result {
+                    app.say(e);
+                }
+                app.account_changed();
+            });
+        }
+        c.y = wrap.bottom();
+    }
+
+    fn server_form(&mut self, ui: &mut Ui, c: &mut Column) {
+        let form = &mut self.settings.server;
+        let look = FieldLook::default();
+        let address = FieldLook {
+            label: "Server address",
+            address: true,
+            ..look
+        };
+        ui.field(ui.id("url"), c.take(52.0), &mut form.url, address);
+        c.y += 14.0;
+        let mut row = c.take(52.0);
+        let left = row.cut_left((row.w - 12.0) / 2.0);
+        row.cut_left(12.0);
+        let name = FieldLook {
+            label: "Name",
+            address: true,
+            ..look
+        };
+        ui.field(ui.id("user"), left, &mut form.name, name);
+        let password = FieldLook {
+            label: "Password",
+            secret: true,
+            ..look
+        };
+        let typed = ui.field(ui.id("password"), row, &mut form.password, password);
+        c.y += 14.0;
+        if !form.error.is_empty() {
+            c.y += ui.paragraph(c.rest(), &form.error, BODY, URGENT, 5) + 12.0;
+        }
+        let label = if form.busy {
+            "Signing in…"
+        } else {
+            "Sign in"
+        };
+        let width = ui.button_width(None, label);
+        let mut place = c.take(40.0);
+        place.w = width;
+        let clicked = ui.button_if(place, Kind_::Filled, None, label, !form.busy);
+        if (clicked || typed == Some(Typed::Submitted)) && !form.busy {
+            form.busy = true;
+            form.error.clear();
+            let (url, name) = (form.url.text.clone(), form.name.text.trim().to_string());
+            let password = std::mem::take(&mut form.password).text;
+            action(
+                move || crate::sync::sign_in(&url, &name, &password),
+                |app, result| {
+                    let form = &mut app.settings.server;
+                    form.busy = false;
+                    match result {
+                        Ok(text) => {
+                            *form = SignIn::default();
+                            app.say(text);
+                            app.account_changed();
+                        }
+                        Err(e) => form.error = format!("{e:#}"),
+                    }
+                },
+            );
+            ui.again();
+        }
+    }
+
+    /// Shows what a sign-in or sign-out left.
+    fn account_changed(&mut self) {
+        self.sync.account = crate::sync::account();
+        (self.sync.error, self.sync.refused) = (None, false);
+        self.sync_in(0.0);
+        self.settings.loaded = false;
+        self.settings.load_account();
+        self.feeds = super::feeds::Page::new();
+        self.search = super::search::Page::default();
+        self.library.load();
     }
 
     fn feeds_section(&mut self, ui: &mut Ui, c: &mut Column) {

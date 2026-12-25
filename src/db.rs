@@ -63,6 +63,41 @@ CREATE INDEX articles_starred ON articles(published DESC, id DESC) WHERE starred
 CREATE TABLE outlines(book INTEGER PRIMARY KEY, stamp TEXT NOT NULL, data TEXT NOT NULL);
 ";
 
+/// Version 6: what a B-Reader Server keeps in step (see `sync.rs`). `sync` says
+/// when something last changed and whether that waits to be sent (1: changed,
+/// 2: deleted, 3 and 4: the same once more, for a server that lost it); `away` keeps what others did to books that are not here. The
+/// triggers only act while somebody is signed in to such a server.
+const SYNC: &str = "
+ALTER TABLE books ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+-- The SHA-256 of a file that is in no catalog.
+ALTER TABLE books ADD COLUMN sum TEXT NOT NULL DEFAULT '';
+-- What a mark is called on every device.
+ALTER TABLE marks ADD COLUMN uid TEXT NOT NULL DEFAULT '';
+UPDATE marks SET uid = lower(hex(randomblob(11)));
+CREATE INDEX marks_uid ON marks(uid);
+CREATE TABLE sync(doc TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+    waiting INTEGER NOT NULL, PRIMARY KEY(doc, kind, id)) WITHOUT ROWID;
+CREATE INDEX sync_waiting ON sync(doc) WHERE waiting;
+CREATE TABLE away(doc TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+    value TEXT NOT NULL, PRIMARY KEY(doc, kind, id)) WITHOUT ROWID;
+CREATE TRIGGER mark_named AFTER INSERT ON marks WHEN new.uid = '' BEGIN
+    UPDATE marks SET uid = lower(hex(randomblob(11))) WHERE id = new.id; END;
+-- What happened to a book that comes back later is asked for once more.
+CREATE TRIGGER book_gone AFTER DELETE ON books BEGIN
+    DELETE FROM sync WHERE doc = 'b' || old.id;
+    UPDATE settings SET value = '0' WHERE key = 'sync_since'; END;
+";
+
+/// A trigger that notes a change, never earlier than what is known of it.
+fn note(name: &str, on: &str, when: &str, key: &str, waiting: i64) -> String {
+    format!(
+        "CREATE TRIGGER sync_{name} AFTER {on} WHEN {when}
+            AND EXISTS (SELECT 1 FROM settings WHERE key = 'sync_token') BEGIN
+         INSERT INTO sync VALUES ({key}, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), {waiting})
+            ON CONFLICT DO UPDATE SET at = max(at + 1, excluded.at), waiting = excluded.waiting; END;"
+    )
+}
+
 /// Opens the database in `data`, bringing it up to date first.
 pub fn init(data: &str, cache: &str) -> Result<()> {
     if STATE.get().is_some() {
@@ -171,6 +206,30 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
             "INSERT OR IGNORE INTO settings VALUES ('export_owner', lower(hex(randomblob(16))))",
             [],
         )?;
+    }
+    if version < 6 {
+        let mut sql = format!("BEGIN;{SYNC}");
+        for (kind, column) in [
+            ("place", "position"),
+            ("opened", "opened"),
+            ("finished", "finished"),
+            ("favorite", "favorite"),
+        ] {
+            sql += &note(
+                kind,
+                &format!("UPDATE OF {column} ON books"),
+                &format!("new.{column} IS NOT old.{column}"),
+                &format!("'b' || new.id, '{kind}', ''"),
+                1,
+            );
+        }
+        let mark = "new.doc, 'mark', new.uid";
+        // A new mark gets its name by an update.
+        let on = "UPDATE OF uid, pos, note ON marks";
+        sql += &note("mark", on, "new.uid != ''", mark, 1);
+        let mark = "old.doc, 'mark', old.uid";
+        sql += &note("unmark", "DELETE ON marks", "1", mark, 2);
+        db.execute_batch(&format!("{sql}PRAGMA user_version = 6; COMMIT;"))?;
     }
     let view = Connection::open_with_flags(
         &path,

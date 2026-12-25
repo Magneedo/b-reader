@@ -48,6 +48,10 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 
 **Export.** In Settings on Linux, choose a folder to get one Markdown note for each book with highlights. B-Reader rewrites and removes only the notes it made, so keep your own beside them.
 
+## Server
+
+`server/` has a server of your own for the same books and feeds: one program with a web reader, OPDS, Kobo sync and the interfaces of FreshRSS. It takes over the data of Calibre-Web and FreshRSS, or starts empty. See [its README](server/README.md). The apps do not need it, and work without any server.
+
 ## Layout
 
 | Path | Contents |
@@ -58,6 +62,7 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 | `linux/` | Installer, desktop entry, and a smaller stand-in for one dependency |
 | `assets/` | Icons, and MuPDF's character maps in a packed form |
 | `scripts/` | Packaging for both systems |
+| `server/` | The server, which builds on its own |
 
 ## Related
 

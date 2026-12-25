@@ -13,7 +13,7 @@ use crate::app::Shell;
 use crate::net::{Request, Transfer, Trouble};
 use crate::ui::text::{Mask, Wanted};
 use crate::ui::{Event, Key, Mods, System};
-use crate::{db, jobs};
+use crate::{db, jobs, sync};
 
 #[repr(C)]
 pub struct Field {
@@ -276,6 +276,13 @@ unsafe extern "C" fn br_open(paths: *const c_char) {
 extern "C" fn br_close() {
     shell(Shell::close);
     jobs::finish();
+}
+
+/// Sends the last changes, for some seconds at most, and tidies up; not for the
+/// main thread.
+#[unsafe(no_mangle)]
+extern "C" fn br_send() {
+    sync::last();
     db::tidy();
 }
 

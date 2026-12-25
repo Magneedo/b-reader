@@ -1,0 +1,218 @@
+//! B-Reader Server: books and feeds in one place, for browsers, the B-Reader
+//! apps, Kobo readers and whatever speaks OPDS, Google Reader or Fever.
+//!
+//!     b-reader-server <data folder> [<address>]
+//!
+//! Without an address the socket comes from systemd, or else it is
+//! 127.0.0.1:8087. In the data folder are
+//!
+//!     library/    a Calibre library
+//!     books/      accounts, shelves and reading states, as Calibre-Web keeps them
+//!     feeds/      feeds and articles, as FreshRSS keeps them
+//!     cache/      small covers and the like; may be deleted
+
+mod accounts;
+mod books;
+mod clean;
+mod client;
+mod db;
+mod dom;
+mod feeds;
+mod html;
+mod http;
+// The same file as the apps'; CI compares them.
+#[rustfmt::skip]
+mod readable;
+mod reading;
+mod select;
+mod session;
+mod settings;
+mod sync;
+mod text;
+mod time;
+mod util;
+mod web;
+mod zip;
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use anyhow::{Context, Result, bail};
+
+use crate::accounts::{Accounts, Me};
+use crate::http::{App, Req, Res, Status};
+use crate::sync::{Change, Sync};
+
+/// The whole program, for its parts to find each other.
+pub struct Server {
+    pub accounts: Accounts,
+    pub books: Arc<books::Books>,
+    pub feeds: &'static feeds::Rss,
+    pub sync: Sync,
+}
+
+static SERVER: OnceLock<Server> = OnceLock::new();
+
+pub fn server() -> &'static Server {
+    SERVER.get().expect("set before the first request")
+}
+
+const FILES: [(&str, &str, &[u8]); 2] = [
+    ("/icon.svg", "image/svg+xml", include_bytes!("web/icon.svg")),
+    ("/app.webmanifest", "application/manifest+json", web::MANIFEST.as_bytes()),
+];
+
+impl Server {
+    fn answer(&self, req: &mut Req) -> Result<Res> {
+        if let Some(res) = http::asset(req, &html::SHARED).or_else(|| http::asset(req, &FILES)) {
+            return Ok(res);
+        }
+        let parts = req.parts();
+        let first = parts.first().map_or("", String::as_str);
+        // What apps ask for; each of these knows who asks by itself.
+        match first {
+            "i" if !matches!(req.arg("a").as_deref(), Some("rss" | "opml")) => {
+                return Ok(Res::redirect("/feeds"));
+            }
+            "i" | "api" | "f.php" => return self.feeds.serve(req),
+            "kobo" | "opds" => return self.books.apps(req),
+            "sync" => return self.sync.serve(req, &self.accounts),
+            _ => {}
+        }
+        // A form on another site must not act for our visitors.
+        if req.is_post() && !req.own() {
+            bail!(Status(403));
+        }
+        let me = match self.accounts.visitor(req)? {
+            // Apps get files here and nothing else, so that a token that was
+            // taken back leaves nothing behind.
+            None if matches!(first, "cover" | "download") && !req.is_post() => self.accounts.device(req)?,
+            me => me,
+        };
+        let wrong = match self.pages(req, me.as_ref(), first) {
+            Err(e) => e,
+            done => return done,
+        };
+        match wrong.downcast_ref::<Status>().map(|s| s.0) {
+            // Perhaps somebody with an account may.
+            Some(403) if me.is_none() => Ok(web::sign_in_first(req)),
+            Some(status) if status < 500 => Ok(web::failed(me.as_ref(), status)),
+            _ => Err(wrong),
+        }
+    }
+
+    fn pages(&self, req: &mut Req, me: Option<&Me>, first: &str) -> Result<Res> {
+        match first {
+            "" => {
+                let feeds =
+                    me.map_or(self.feeds.system()?.get("allow_anonymous").yes(), |m| m.feeds.is_some());
+                Ok(Res::redirect(if feeds { "/feeds" } else { "/library" }))
+            }
+            "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
+            "feeds" => feeds::web::serve(req, me).map_err(|e| {
+                match format!("{e:#}").contains(feeds::query::COSTLY) {
+                    true => Status(400).into(),
+                    false => e,
+                }
+            }),
+            "search" => self.search(req, me),
+            "settings" => settings::serve(req, me),
+            "reading" if req.is_post() => reading::save(req, me.ok_or(Status(403))?),
+            "reading.css" | "marks.js" => http::asset(req, &feeds::web::SHARED).ok_or(Status(404).into()),
+            // Addresses of the old programs.
+            "login" => Ok(Res::redirect("/sign-in")),
+            "logout" => Ok(Res::redirect("/")),
+            "register" => Ok(Res::redirect("/sign-up")),
+            _ => self.books.pages(req, me),
+        }
+    }
+
+    /// Books and articles with the same words.
+    fn search(&self, req: &Req, me: Option<&Me>) -> Result<Res> {
+        let words = req.arg("q").or(req.arg("query")).unwrap_or_default();
+        let words = words.trim();
+        let mut out = format!(
+            "<div class=\"bar\"><form role=\"search\"><label class=\"search\">{}<input type=\"search\" name=\"q\" value=\"{}\" \
+             placeholder=\"Search books and articles\" aria-label=\"Search books and articles\" maxlength=\"200\"{}></label></form></div>",
+            web::icon("search"),
+            html::esc(words),
+            if words.is_empty() { " autofocus" } else { "" }
+        );
+        if words.is_empty() {
+            out += &web::empty("search", "Find a book or an article.");
+        } else {
+            let (books, articles) = (self.books.found(me, words)?, feeds::web::found(me, words, 30)?);
+            if books.is_empty() && articles.is_empty() {
+                out += &web::empty("search", &format!("Nothing found for “{words}”."));
+            }
+            out += &books;
+            if !articles.is_empty() {
+                out += "<section aria-labelledby=\"articles\"><div class=\"bar\"><h2 id=\"articles\">Articles</h2></div><ul class=\"rows\">";
+                out += &articles;
+                out += "</ul></section>";
+            }
+        }
+        Ok(web::page_with(me, web::At::Search, "Search", &out, "", &books::pages::FILES))
+    }
+
+    /// Takes in what happened here, for all devices of this account.
+    pub fn apply(&self, me: &Me, changes: &[Change]) -> Result<()> {
+        let news = self.sync.apply(me, changes)?.taken;
+        self.books.told(me, &news)
+    }
+
+    /// Makes an account with a place on both sides, or says why not.
+    pub fn settle(&self, name: &str, mail: &str, word: &str, admin: bool) -> Result<Result<Me, String>> {
+        if !self.accounts.is_free(name, 0)? {
+            return Ok(Err("There is an account of that name already.".into()));
+        }
+        let user = match self.books.newcomer(name, mail, word, admin)? {
+            Ok(user) => user,
+            Err(why) => return Ok(Err(why)),
+        };
+        let feeds = feeds::web::add(name, word)?;
+        self.accounts.add(name, admin, Some(user), feeds.as_deref()).map(Ok)
+    }
+}
+
+impl App for &'static Server {
+    fn serve(&self, req: &mut Req) -> Result<Res> {
+        web::begin(req);
+        self.answer(req).map(web::end)
+    }
+
+    fn failed(&self, status: u16) -> Res {
+        web::failed(None, status)
+    }
+
+    /// The feeds want their rounds.
+    fn may_rest(&self) -> bool {
+        false
+    }
+}
+
+fn run(args: &[String]) -> Result<()> {
+    let data = Path::new(args.first().context("usage: b-reader-server <data folder> [<address>]")?);
+    util::step_down(data)?;
+    let own = data.join("server.db");
+    let sync = Sync::load(&own)?;
+    let books = books::Books::load(&data.join("library"), &data.join("books"), &data.join("cache"), &own)?;
+    let feeds = feeds::start(&data.join("feeds"))?;
+    let accounts = Accounts::load(data, &books, feeds)?;
+    let app = SERVER.get_or_init(|| Server { accounts, books: Arc::new(books), feeds, sync });
+    // What the old programs or a Kobo wrote while nobody told the other devices.
+    for me in app.accounts.all()? {
+        app.sync.apply(&me, &app.books.news(&me, None)?)?;
+    }
+    let given = args.get(1).map(String::as_str);
+    let usual = std::env::var_os("LISTEN_FDS").is_none().then_some("127.0.0.1:8087");
+    http::run(app, given.or(usual))
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(e) = run(&args) {
+        eprintln!("<3>{e:#}");
+        std::process::exit(1);
+    }
+}
