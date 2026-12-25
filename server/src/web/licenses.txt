@@ -1,4 +1,4 @@
-B-Reader Server is free software under the GNU Affero General Public License, version 3 or later. Its source is at https://github.com/Magneedo/b-reader
+brenReader Server is free software under the GNU Affero General Public License, version 3 or later. Its source is at https://github.com/Magneedo/brenReader
 
 It is built with the software below, with SQLite (public domain), and with the Rust standard library (MIT, The Rust Project Contributors); the static program also holds musl (MIT, Rich Felker and others). Icons are Google's Material Icons (Apache 2.0). This software is based in part on the work of the Independent JPEG Group.
 
@@ -1038,7 +1038,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-B-Reader Server
+brenReader Server
 
 GNU AFFERO GENERAL PUBLIC LICENSE
                        Version 3, 19 November 2007

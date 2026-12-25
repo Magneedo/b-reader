@@ -123,7 +123,7 @@ pub fn login(url: &str, user: &str, password: &str) -> Result<()> {
     sign_in(url, user, password, false).map_err(|e| api_error(e, refused))
 }
 
-/// The same for a B-Reader Server, whose feeds may be the ones that are here
+/// The same for a brenReader Server, whose feeds may be the ones that are here
 /// already: then the articles and their marks stay.
 pub fn login_with(url: &str, user: &str, token: &str) -> Result<()> {
     if account().is_ok() {

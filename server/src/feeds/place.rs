@@ -65,7 +65,7 @@ pub fn begin(data: &Path) -> Result<()> {
     fs::create_dir_all(&users).with_context(|| format!("cannot make {}", users.display()))?;
     let mut system = Conf::new(&data.join("config.json"), SYSTEM)?;
     system.all.put("salt", util::token(40));
-    system.all.put("title", "B-Reader".to_string());
+    system.all.put("title", "brenReader".to_string());
     system.all.put("api_enabled", true);
     system.save()
 }
@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn from_nothing() {
-        let data = std::env::temp_dir().join(format!("b-reader-{}", util::token(8)));
+        let data = std::env::temp_dir().join(format!("brenreader-{}", util::token(8)));
         begin(&data).unwrap();
         let app = Rss::load(&data).unwrap();
         let salt = app.system().unwrap().get("salt").text();

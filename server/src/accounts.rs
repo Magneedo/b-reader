@@ -13,7 +13,8 @@ use crate::http::{Req, Res};
 use crate::session::Keeper;
 use crate::{db, time, util};
 
-/// The cookie of the web app.
+/// The cookie of the web app, still with the first name of this server: with
+/// another one everybody would have to sign in again.
 const COOKIE: &str = "b-reader";
 /// Days until an unused sign-in ends: one that should stay, one that should not.
 const LONG: i64 = 365;

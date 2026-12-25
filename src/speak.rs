@@ -5,8 +5,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::time::Duration;
 
-use breader::app::NAME;
-use breader::ui::{Id, PLAIN, Rect, Ui, WRITE};
+use brenreader::app::NAME;
+use brenreader::ui::{Id, PLAIN, Rect, Ui, WRITE};
 
 use crate::dbus::{Bus, CALL, Message, Value, Value::*, any, text};
 

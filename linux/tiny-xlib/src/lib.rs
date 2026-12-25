@@ -1,6 +1,6 @@
 //! The one function softbuffer needs from the tiny-xlib crate. The original
 //! loads the X11 libraries before `main`, on Wayland as well, which costs a
-//! fifth of B-Reader's start.
+//! fifth of brenReader's start.
 
 use std::ffi::{c_char, c_int, c_void};
 

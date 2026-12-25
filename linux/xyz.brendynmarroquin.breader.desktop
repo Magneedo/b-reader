@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=B-Reader
+Name=brenReader
 Comment=Read feeds, books, PDFs and comics
-Exec=b-reader %f
+Exec=brenreader %f
 Icon=xyz.brendynmarroquin.breader
 Terminal=false
 Categories=Office;Viewer;

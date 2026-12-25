@@ -18,6 +18,7 @@ const icon = name => {
 	return all;
 };
 const button = (words, act, more) => Object.assign(make("button", words, more), { onclick: act, type: "button" });
+// What browsers have stored under the first name of this server stays there.
 const local = {
 	get: key => {
 		try {
@@ -855,8 +856,8 @@ function listen() {
 	// Some browsers do not let us hear a frame that runs nothing. Then the
 	// edges turn, the status line shows the bars, and we look for a selection.
 	let heard = false;
-	doc.addEventListener("b-reader", () => (heard = true), { once: true });
-	doc.dispatchEvent(new Event("b-reader"));
+	doc.addEventListener("brenreader", () => (heard = true), { once: true });
+	doc.dispatchEvent(new Event("brenreader"));
 	if (heard || $(".edge")) return;
 	const edge = by => Object.assign(document.createElement("div"), { className: "edge", onclick: () => step(by * way) });
 	main.append(edge(-1), edge(1));

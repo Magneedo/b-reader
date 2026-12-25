@@ -1,4 +1,4 @@
-# B-Reader Server
+# brenReader Server
 
 Your books and feeds in the browser and in your reading apps, from a server of your own.
 
@@ -9,7 +9,7 @@ One program with one account for everything, and everything it keeps in one fold
 - **Library.** Search, filters, shelves, uploads, details from Google Books and Open Library, merging, and conversion to KEPUB.
 - **Reading.** EPUB, KEPUB, CBZ, CBT and plain text in the browser, with highlights, notes and bookmarks; PDF and sound with the browser's own viewer and player.
 - **Feeds.** Subscriptions, folders, labels, searches, full articles, and a round for new articles every hour.
-- **In step.** Places, highlights, bookmarks, favourites and finished books are the same in every browser, in B-Reader's apps and, as far as it can take them, on a Kobo.
+- **In step.** Places, highlights, bookmarks, favourites and finished books are the same in every browser, in brenReader's apps and, as far as it can take them, on a Kobo.
 
 ## Install
 
@@ -19,7 +19,7 @@ You need Rust 1.95 or later and a C compiler.
 cargo build --release
 ```
 
-The program is `target/release/b-reader-server`. For one that runs on any Linux of the same kind, whatever its libraries:
+The program is `target/release/brenreader-server`. For one that runs on any Linux of the same kind, whatever its libraries:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
@@ -32,7 +32,7 @@ This folder builds without the rest of the repository.
 
 ```sh
 mkdir data
-b-reader-server data 127.0.0.1:8087
+brenreader-server data 127.0.0.1:8087
 ```
 
 An empty folder gets an empty library and no feeds. Open <http://127.0.0.1:8087>; the log shows a code that lets you, and nobody else, make the first account. More accounts are under Settings → Accounts.
@@ -77,18 +77,18 @@ Kobos send and receive long headers. If syncing one ends in an error 502, add `p
 
 ### As a service
 
-With systemd, as `/etc/systemd/system/b-reader-server.service`:
+With systemd, as `/etc/systemd/system/brenreader-server.service`:
 
 ```ini
 [Unit]
-Description=B-Reader Server
+Description=brenReader Server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/b-reader-server /var/lib/b-reader 127.0.0.1:8087
-User=b-reader
-StateDirectory=b-reader
+ExecStart=/usr/local/bin/brenreader-server /var/lib/brenreader 127.0.0.1:8087
+User=brenreader
+StateDirectory=brenreader
 StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
@@ -119,7 +119,7 @@ SystemCallFilter=@system-service
 WantedBy=multi-user.target
 ```
 
-Then `useradd --system b-reader` and `systemctl enable --now b-reader-server`. The code for the first account is in `journalctl -u b-reader-server`.
+Then `useradd --system brenreader` and `systemctl enable --now brenreader-server`. The code for the first account is in `journalctl -u brenreader-server`.
 
 Started as root, the program becomes the owner of the data folder before it reads anything.
 
@@ -134,7 +134,7 @@ Started as root, the program becomes the owner of the data folder before it read
 
 | App | Address | Sign in with |
 | --- | --- | --- |
-| B-Reader | `https://your.server` | Name and password |
+| brenReader | `https://your.server` | Name and password |
 | OPDS readers | `https://your.server/opds` | Name and password |
 | Google Reader apps | `https://your.server/api/greader.php` | Name and API password |
 | Fever apps | `https://your.server/api/fever.php` | Name and API password |

@@ -27,7 +27,7 @@ jobs:
       - run: scripts/package-linux.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: b-reader-linux-x86_64
+          name: brenreader-linux-x86_64
           path: dist/*.tar.xz
           if-no-files-found: error
 
@@ -58,6 +58,6 @@ jobs:
         working-directory: ../alone
         run: |
           mkdir data
-          target/release/b-reader-server data 127.0.0.1:8087 & server=$!
+          target/release/brenreader-server data 127.0.0.1:8087 & server=$!
           curl -fsS --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8087/sign-in | grep -q 'name="code"'
           kill $server

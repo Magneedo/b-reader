@@ -32,7 +32,7 @@ pub fn make(library: &Path, config: &Path) -> Result<()> {
                 config_anonbrowse, config_public_reg, config_kobo_sync, config_kobo_proxy, config_default_role,
                 config_default_show, config_default_language, config_upload_formats, config_embed_metadata,
                 config_password_policy, config_password_min_length)
-             VALUES ('B-Reader', 60, 4, 0, ?, 1, 0, 0, 0, 0, ?, ?, 'all', ?, 1, 1, 8)",
+             VALUES ('brenReader', 60, 4, 0, ?, 1, 0, 0, 0, 0, ?, ?, 'all', ?, 1, 1, 8)",
             params![
                 Settings::rule("A,An,The,Der,Die,Das,Ein,Eine,Le,La,Les,Un,Une"),
                 people::DOWNLOAD | people::VIEW | people::PASSWORD,

@@ -75,7 +75,7 @@ pub fn page_with(me: Option<&Me>, at: At, title: &str, body: &str, class: &str, 
     let mut out = String::with_capacity(body.len() + 8192);
     let square =
         if me.is_some_and(|m| m.look.contains("\"square\":true")) { " class=\"square\"" } else { "" };
-    let title = if title.is_empty() { "B-Reader".into() } else { format!("{title} · B-Reader") };
+    let title = if title.is_empty() { "brenReader".into() } else { format!("{title} · brenReader") };
     add!(
         out,
         "<!DOCTYPE html><html lang=\"en\"{square}><head><meta charset=\"utf-8\"><title>{}</title>\
@@ -333,7 +333,7 @@ fn sign_in(req: &mut Req, me: Option<&Me>) -> Result<Res> {
     if app.books.settings().registration {
         body += "<p>No account yet? <a href=\"/sign-up\">Make one</a>.</p>";
     }
-    Ok(alone("B-Reader", trouble, &body).code(code))
+    Ok(alone("brenReader", trouble, &body).code(code))
 }
 
 /// The first administrator of an empty server.
@@ -349,7 +349,7 @@ fn first(req: &mut Req) -> Result<Res> {
             match app.settle(&name, "", form.get("password"), true)? {
                 Ok(me) => {
                     app.accounts.settled();
-                    return app.accounts.enter(req, said("/", "Welcome to B-Reader."), &me, true);
+                    return app.accounts.enter(req, said("/", "Welcome to brenReader."), &me, true);
                 }
                 Err(why) => trouble = why,
             }
@@ -380,7 +380,7 @@ fn sign_up(req: &mut Req) -> Result<Res> {
             false => Err("Accounts are not open to this mail address.".into()),
         };
         match done {
-            Ok(me) => return app.accounts.enter(req, said("/", "Welcome to B-Reader."), &me, true),
+            Ok(me) => return app.accounts.enter(req, said("/", "Welcome to brenReader."), &me, true),
             Err(why) => trouble = why,
         }
     }
@@ -394,7 +394,7 @@ fn sign_up(req: &mut Req) -> Result<Res> {
 }
 
 /// The manifest that lets a phone put the web app on its home screen.
-pub const MANIFEST: &str = r##"{"name":"B-Reader","short_name":"B-Reader","start_url":"/","display":"standalone",
+pub const MANIFEST: &str = r##"{"name":"brenReader","short_name":"brenReader","start_url":"/","display":"standalone",
 "background_color":"#222222","theme_color":"#222222","icons":[{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]}"##;
 
 #[cfg(test)]

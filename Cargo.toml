@@ -1,15 +1,15 @@
 [package]
-name = "b-reader"
-version = "0.4.1"
+name = "brenreader"
+version = "0.5.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "Feeds, books and comics in one small reader"
 
 [lib]
-name = "breader"
+name = "brenreader"
 
 [[bin]]
-name = "b-reader"
+name = "brenreader"
 path = "src/main.rs"
 
 [dependencies]

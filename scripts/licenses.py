@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints the licenses of everything built into B-Reader.
+"""Prints the licenses of everything built into brenReader.
 
 Usage: licenses.py TARGET > licenses.txt   (such as aarch64-apple-ios)
 
@@ -20,7 +20,7 @@ needs = {
 built, todo = set(), [data["resolve"]["root"]]
 while todo:
     package = todo.pop()
-    # Macros only run while B-Reader is built.
+    # Macros only run while brenReader is built.
     if package not in built and packages[package]["targets"][0]["kind"] != ["proc-macro"]:
         built.add(package)
         todo += needs[package]
@@ -38,7 +38,7 @@ def read(*path):
 
 
 here = os.path.dirname(os.path.abspath(__file__))
-add("B-Reader, MuPDF", read(here, "../LICENSE"))
+add("brenReader, MuPDF", read(here, "../LICENSE"))
 for package in sorted((packages[p] for p in built), key=lambda p: p["name"]):
     folder = os.path.dirname(package["manifest_path"])
     if package["name"] == "mupdf-sys":
@@ -54,8 +54,8 @@ for package in sorted((packages[p] for p in built), key=lambda p: p["name"]):
     for file in chosen:
         add(package["name"], read(folder, file))
 
-print("""B-Reader is free software under the GNU Affero General Public License, version 3 or later. \
-Its source is at https://github.com/Magneedo/b-reader
+print("""brenReader is free software under the GNU Affero General Public License, version 3 or later. \
+Its source is at https://github.com/Magneedo/brenReader
 
 It is built with the software below, with jbig2dec (AGPL) and SQLite (public domain), and with the \
 Rust standard library (MIT, The Rust Project Contributors). Icons are from Google's Material \

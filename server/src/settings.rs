@@ -171,7 +171,7 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
     out += "</ul>";
     add!(
         out,
-        "<p class=\"dim\">Give each app a password of its own, so that you can take it back here. B-Reader's own apps get one by signing in.</p>\
+        "<p class=\"dim\">Give each app a password of its own, so that you can take it back here. brenReader's own apps get one by signing in.</p>\
          <form method=\"post\" action=\"/settings/devices/new\" class=\"row\"><label class=\"grow\"><span>App or device</span>\
          <input name=\"label\" maxlength=\"80\" required></label><button>New password</button></form>{}</section>",
         act(
@@ -219,10 +219,10 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
     }
     add!(
         out,
-        "<section class=\"box\" id=\"about\"><h2>About</h2><p>B-Reader Server {}. Feeds, books and comics.</p>\
+        "<section class=\"box\" id=\"about\"><h2>About</h2><p>brenReader Server {}. Feeds, books and comics.</p>\
          <p class=\"dim\">Press ? on any page for its keyboard shortcuts.</p>\
          <div class=\"row\"><a class=\"button\" href=\"/settings/licenses\">Licenses</a>\
-         <a class=\"button\" href=\"https://github.com/Magneedo/b-reader\" rel=\"noreferrer\">Source code</a></div></section>",
+         <a class=\"button\" href=\"https://github.com/Magneedo/brenReader\" rel=\"noreferrer\">Source code</a></div></section>",
         env!("CARGO_PKG_VERSION")
     );
     Ok(page(me, "Settings", &out))

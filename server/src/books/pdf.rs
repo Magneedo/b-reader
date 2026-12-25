@@ -534,7 +534,7 @@ mod tests {
             let head = format!("1 0 obj <</Length {} /Filter /FlateDecode", packed.len());
             let mut d = format!("{head} /DecodeParms <</Predictor 12 {hint}>>>> stream\n").into_bytes();
             d.extend(&packed);
-            let path = std::env::temp_dir().join(format!("b-reader-{}.pdf", crate::util::token(8)));
+            let path = std::env::temp_dir().join(format!("brenreader-{}.pdf", crate::util::token(8)));
             std::fs::write(&path, d).unwrap();
             let file = File::open(&path).unwrap();
             std::fs::remove_file(&path).unwrap();

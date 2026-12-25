@@ -72,25 +72,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
-name = "b-reader"
-version = "0.4.1"
-dependencies = [
- "anyhow",
- "image-webp",
- "mupdf",
- "mupdf-sys",
- "rusqlite",
- "serde",
- "serde_json",
- "smithay-clipboard",
- "softbuffer",
- "swash",
- "unicode-bidi",
- "winit",
- "x11-clipboard",
-]
-
-[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -127,6 +108,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c132eebf10f5cad5289222520a4a058514204aed6d791f1cf4fe8088b82d15f"
 dependencies = [
  "objc2 0.5.3",
+]
+
+[[package]]
+name = "brenreader"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "image-webp",
+ "mupdf",
+ "mupdf-sys",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "smithay-clipboard",
+ "softbuffer",
+ "swash",
+ "unicode-bidi",
+ "winit",
+ "x11-clipboard",
 ]
 
 [[package]]

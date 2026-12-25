@@ -1962,7 +1962,7 @@ mod tests {
 
     #[test]
     fn puts_text_in_its_place() {
-        let dir = std::env::temp_dir().join(format!("b-reader-fixed-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("brenreader-fixed-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let css = ".at { position: absolute; left: 50%; top: 40px; margin: 0; line-height: 20px }";
         std::fs::write(dir.join("a.css"), css).unwrap();

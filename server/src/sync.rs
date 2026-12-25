@@ -353,7 +353,7 @@ fn sign_in(req: &mut Req, accounts: &Accounts) -> Result<Res> {
     let token = match accounts.token(word)? {
         Some(_) => word.to_string(),
         None => {
-            let device = Some(text("device").trim()).filter(|d| !d.is_empty()).unwrap_or("B-Reader");
+            let device = Some(text("device").trim()).filter(|d| !d.is_empty()).unwrap_or("brenReader");
             accounts.new_device(&me, device)?
         }
     };
@@ -375,7 +375,7 @@ mod tests {
     }
 
     fn with(test: impl FnOnce(&Sync)) {
-        let path = std::env::temp_dir().join(format!("b-reader-{}.db", util::token(8)));
+        let path = std::env::temp_dir().join(format!("brenreader-{}.db", util::token(8)));
         let sync = Sync::load(&path).unwrap();
         let accounts = "CREATE TABLE account(id INTEGER PRIMARY KEY); \
              WITH RECURSIVE n(i) AS (SELECT 0 UNION SELECT i+1 FROM n WHERE i<20) INSERT INTO account SELECT i FROM n;";

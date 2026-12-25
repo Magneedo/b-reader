@@ -63,7 +63,7 @@ CREATE INDEX articles_starred ON articles(published DESC, id DESC) WHERE starred
 CREATE TABLE outlines(book INTEGER PRIMARY KEY, stamp TEXT NOT NULL, data TEXT NOT NULL);
 ";
 
-/// Version 6: what a B-Reader Server keeps in step (see `sync.rs`). `sync` says
+/// Version 6: what a brenReader Server keeps in step (see `sync.rs`). `sync` says
 /// when something last changed and whether that waits to be sent (1: changed,
 /// 2: deleted, 3 and 4: the same once more, for a server that lost it); `away` keeps what others did to books that are not here. The
 /// triggers only act while somebody is signed in to such a server.

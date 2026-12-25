@@ -1,6 +1,6 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# B-Reader
+# brenReader
 
 A small, fast reader for feeds, books, PDFs and comics, on Linux, iPhone and iPad.
 
@@ -8,7 +8,7 @@ A small, fast reader for feeds, books, PDFs and comics, on Linux, iPhone and iPa
 
 One program of about 9 MB that starts in a blink and draws its own window. It is written in Rust; on iOS a thin Swift shell puts it on the screen.
 
-- **Feeds** come from your [B-Reader Server](#server), or another one that speaks Google Reader's interface. Articles are kept for reading offline, and what you read, star or rename there shows up everywhere else.
+- **Feeds** come from your [brenReader Server](#server), or another one that speaks Google Reader's interface. Articles are kept for reading offline, and what you read, star or rename there shows up everywhere else.
 - **Books** come from the same server, from any other OPDS catalog, or from files on your device.
 - **Highlights, notes, bookmarks and positions** stay on the device, or follow you to your other ones through the server. On Linux they can be written out as Markdown.
 
@@ -18,7 +18,7 @@ It reads EPUB, MOBI and AZW3 without DRM, FB2, HTML, Markdown, plain text, PDF a
 
 ### Linux
 
-Download the package from [Releases](https://github.com/Magneedo/b-reader/releases), unpack it and run:
+Download the package from [Releases](https://github.com/Magneedo/brenReader/releases), unpack it and run:
 
 ```sh
 ./install.sh
@@ -26,7 +26,7 @@ Download the package from [Releases](https://github.com/Magneedo/b-reader/releas
 
 It installs to `~/.local`; `PREFIX=/usr/local ./install.sh` installs elsewhere, and `./install.sh --uninstall` removes it again. Your library in `~/.local/share/xyz.brendynmarroquin.breader` stays.
 
-B-Reader runs on Wayland and X11. It needs glibc 2.39 or later and uses libcurl, fontconfig and, for CBR, CB7 and CBT, libarchive. Screen readers such as Orca can use it.
+brenReader runs on Wayland and X11. It needs glibc 2.39 or later and uses libcurl, fontconfig and, for CBR, CB7 and CBT, libarchive. Screen readers such as Orca can use it.
 
 ### iPhone and iPad
 
@@ -38,15 +38,15 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 
 ## Use
 
-**Feeds.** Sign in to your B-Reader Server in Settings. For another server, enter its final address, your user name and the password it has for apps. Open the menu of a feed to rename or move it, to unsubscribe, or to have the full text of its articles loaded from their pages.
+**Feeds.** Sign in to your brenReader Server in Settings. For another server, enter its final address, your user name and the password it has for apps. Open the menu of a feed to rename or move it, to unsubscribe, or to have the full text of its articles loaded from their pages.
 
-**Library.** Enter the address of your OPDS catalog in Settings, or add files yourself. On Linux you can also pass them to the command: `b-reader book.epub`. On iOS, share or open a file with B-Reader; it keeps its own copy.
+**Library.** Enter the address of your OPDS catalog in Settings, or add files yourself. On Linux you can also pass them to the command: `brenreader book.epub`. On iOS, share or open a file with brenReader; it keeps its own copy.
 
 **Reading.** Tap the middle of a page for the controls, and the sides or swipe to turn it. Select text to highlight it, add a note, or look it up. *Look up* sends the selected words to Wiktionary and Wikipedia. Loading pictures and full articles also contacts the sites that host them.
 
 **Keyboard.** Press `?` anywhere for the shortcuts of that page.
 
-**Export.** In Settings on Linux, choose a folder to get one Markdown note for each book with highlights. B-Reader rewrites and removes only the notes it made, so keep your own beside them.
+**Export.** In Settings on Linux, choose a folder to get one Markdown note for each book with highlights. brenReader rewrites and removes only the notes it made, so keep your own beside them.
 
 ## Server
 
@@ -66,7 +66,7 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 
 ## Related
 
-[brenTV](https://github.com/Magneedo/brenTV) plays live TV. [brenOS](https://github.com/Magneedo/brenOS) installs the desktop B-Reader is made for.
+[brenTV](https://github.com/Magneedo/brenTV) plays live TV. [brenOS](https://github.com/Magneedo/brenOS) installs the desktop brenReader is made for.
 
 ## License
 
