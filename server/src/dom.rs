@@ -5,6 +5,9 @@ use std::borrow::Cow;
 
 pub const NONE: u32 = u32::MAX;
 const DEEPEST: usize = 512;
+/// Elements and attributes of a document; what follows is left out. A node takes
+/// 80 bytes, and "<b>" only three.
+const MOST: usize = 1 << 19;
 type Text<'a> = Cow<'a, str>;
 
 /// `name` is empty for a run of text and "#root" for the document.
@@ -49,6 +52,14 @@ impl<'a> Dom<'a> {
         let mut attrs = self.attrs(i).to_vec();
         attrs.retain(|a| a.0 != name);
         attrs.push((name.into(), value.into()));
+        let from = self.attrs.len() as u32;
+        self.attrs.extend(attrs);
+        self.nodes[i as usize].attrs = (from, self.attrs.len() as u32);
+    }
+
+    pub fn drop_attr(&mut self, i: u32, name: &str) {
+        let mut attrs = self.attrs(i).to_vec();
+        attrs.retain(|a| a.0 != name);
         let from = self.attrs.len() as u32;
         self.attrs.extend(attrs);
         self.nodes[i as usize].attrs = (from, self.attrs.len() as u32);
@@ -486,6 +497,10 @@ fn xml_tree(xml: &str, whole: bool) -> (Dom<'_>, bool) {
     let bytes = xml.as_bytes();
     let mut at = 0;
     while at < xml.len() {
+        if b.dom.nodes.len() >= MOST {
+            complete = false;
+            break;
+        }
         let rest = &xml[at..];
         let skip = |mark: &str| rest.find(mark).map_or(xml.len(), |n| at + n + mark.len());
         let current = b.open[b.open.len() - 1];
@@ -505,8 +520,8 @@ fn xml_tree(xml: &str, whole: bool) -> (Dom<'_>, bool) {
         } else if rest.starts_with("<?") {
             at = skip("?>");
         } else if rest.starts_with("<!") {
-            let list = rest.find('[').filter(|n| rest[..*n].find('>').is_none());
-            at = if list.is_some() { skip("]>") } else { skip(">") };
+            let list = rest.find(['[', '>']).is_some_and(|n| rest[n..].starts_with('['));
+            at = if list { skip("]>") } else { skip(">") };
         } else if let Some(name) = rest.strip_prefix("</") {
             let name = name.split(['>', ' ', '\t', '\r', '\n']).next().unwrap_or("");
             let name = &name[local(name)..];
@@ -567,7 +582,7 @@ impl<'a> Builder<'a> {
         let bytes = html.as_bytes();
         let mut at = 0;
         let mut skip_newline = false;
-        while at < html.len() {
+        while at < html.len() && self.dom.nodes.len() < MOST {
             let next = html[at..].find('<').map_or(html.len(), |n| at + n);
             // A "<" that starts no tag is text.
             let mut end = next;
@@ -668,7 +683,7 @@ impl<'a> Builder<'a> {
                 closed = b[i] == b'/';
                 i += 1;
             }
-            if i >= b.len() {
+            if i >= b.len() || self.dom.attrs.len() >= MOST {
                 return None;
             }
             if b[i] == b'>' {
@@ -1438,4 +1453,18 @@ fn raw_end(html: &str, name: &str) -> Option<usize> {
         from = at + 2;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_an_end() {
+        // Neither of them may take long or much memory.
+        for page in ["<!>".repeat(1 << 20), "<b>".repeat(MOST + 9), format!("<a{}>", " b".repeat(MOST + 9))] {
+            assert!(parse(&page).nodes.len() < MOST + 600);
+            assert!(parse_xml(&page).nodes.len() <= MOST);
+        }
+    }
 }

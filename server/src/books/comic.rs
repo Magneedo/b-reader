@@ -4,9 +4,9 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
-use crate::zip::Zip;
+use crate::zip::{Zip, damaged};
 
 pub enum Archive {
     Zip(Zip),
@@ -44,7 +44,7 @@ impl Archive {
         if &start == b"PK" {
             return Ok(Archive::Zip(Zip::of(file)?));
         }
-        let entries = tar(&file).context("not a readable comic")?;
+        let entries = tar(&file).ok_or_else(|| damaged("not a readable comic"))?;
         Ok(Archive::Tar(file, entries))
     }
 
@@ -60,8 +60,8 @@ impl Archive {
             Archive::Zip(z) => z.entry(i),
             Archive::Tar(file, all) => {
                 let (name, at, size) = all.get(i).context("no such file")?;
-                if *size > 256 << 20 {
-                    bail!("{name} is too large");
+                if *size > 24 << 20 {
+                    return Err(damaged(format!("{name} is too large")));
                 }
                 let mut data = vec![0; *size as usize];
                 file.read_exact_at(&mut data, *at)?;

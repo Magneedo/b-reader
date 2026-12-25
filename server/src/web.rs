@@ -261,11 +261,12 @@ pub fn sign_in_first(req: &Req) -> Res {
 /// The page for a request that could not be answered.
 pub fn failed(me: Option<&Me>, status: u16) -> Res {
     let (name, words) = match status {
-        400 => ("close", "That request makes no sense here."),
+        400 => ("close", "That request makes no sense here, or takes too long."),
         403 => ("lock", "This is not open to you."),
         404 => ("travel-explore", "There is nothing here."),
         405 => ("close", "That only works with the button for it."),
         413 => ("close", "That is too large."),
+        422 => ("close", "This file is damaged. Download it and try another app."),
         429 => ("lock", "Too many tries. Wait ten minutes."),
         _ => ("close", "Something went wrong. The log says what."),
     };

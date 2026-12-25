@@ -117,7 +117,11 @@ impl<'a> Call<'a> {
                 self.body.clear();
                 self.head.retain(|h| h.0 != "Content-Type");
             }
-            if to.host != self.url.host {
+            // Another port is another server, and without TLS anybody can listen.
+            let port = |u: &Url| u.port.unwrap_or(if u.scheme == "https" { 443 } else { 80 });
+            let upgrade =
+                (&*self.url.scheme, port(&self.url), &*to.scheme, port(&to)) == ("http", 80, "https", 443);
+            if to.host != self.url.host || to.origin() != self.url.origin() && !upgrade {
                 self.head.retain(|h| !matches!(h.0, "Authorization" | "Cookie"));
             }
             self.url = to;
@@ -221,7 +225,7 @@ impl<'a> Call<'a> {
                     while !line.line()?.is_empty() {}
                     break;
                 }
-                if body.len() + size > self.limit {
+                if size > self.limit - body.len() {
                     return Err(much());
                 }
                 let at = body.len();

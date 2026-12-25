@@ -8,6 +8,7 @@ use rusqlite::Connection;
 
 use super::conf::Val;
 use super::greader::{guarded, item};
+use super::query::Query;
 use super::store::{self, Category, Entry, Feed, Of};
 use super::view::{self, View};
 use super::{Args, Rss, Site, User, is_name, plain};
@@ -255,11 +256,12 @@ fn outline(out: &mut String, feed: &Feed, private: bool) {
     let name = |list: &[(i64, &'static str)], n: i64| list.iter().find(|p| p.0 == n).map_or("", |p| p.1);
     let kind = Some(name(&KINDS, feed.kind)).filter(|k| !k.is_empty()).unwrap_or("rss");
     let get = |name: &str| feed.attrs.get(name).str().to_string();
+    let address = |stored: &str| if private { plain(stored) } else { super::public(&plain(stored)) };
     let mut all: Vec<(String, String)> = vec![
         ("text".into(), plain(feed.title())),
         ("type".into(), kind.into()),
-        ("xmlUrl".into(), plain(&feed.url)),
-        ("htmlUrl".into(), plain(&feed.site)),
+        ("xmlUrl".into(), address(&feed.url)),
+        ("htmlUrl".into(), address(&feed.site)),
         ("description".into(), plain(&feed.about)),
     ];
     let mut own = |name: &str, value: String| all.push((format!("frss:{name}"), value));
@@ -309,7 +311,7 @@ fn outline(out: &mut String, feed: &Feed, private: bool) {
 }
 
 /// A list of feeds that other readers can import. Muted ones can stay out, and
-/// how to fetch them is only for the owner.
+/// how to fetch them, keys in addresses too, is only for the owner.
 pub fn opml(title: &str, tree: &[Category], alone: Option<&Feed>, muted: bool, private: bool) -> String {
     let mut out = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml xmlns:frss=\"https://freshrss.org/opml\" version=\"2.0\">\n\
@@ -319,7 +321,7 @@ pub fn opml(title: &str, tree: &[Category], alone: Option<&Feed>, muted: bool, p
     );
     for category in tree {
         add!(out, "<outline text=\"{}\"", xml(&category.name));
-        if category.kind == 2 {
+        if category.kind == 2 && private {
             add!(out, " frss:opmlUrl=\"{}\"", xml(&super::escape(category.attrs.get("opml_url").str())));
         }
         out.push_str(">\n");
@@ -401,7 +403,9 @@ pub fn query(app: &Rss, req: &mut Req) -> Result<Res> {
     };
     let mut view = View::of(&site, &wanted, &tree, &labels)?;
     let more = view::search(&site, args.get("search"), false)?;
-    view.query = super::query::Query::All(vec![view.query, more]);
+    // Twice not is yes; but so it cannot name a hidden feed to see it here.
+    let more = Query::Not(Box::new(Query::Not(Box::new(more))));
+    view.query = Query::All(vec![view.query, more]);
     let title = saved.get("name").str().to_string();
     let base = format!("{}/api/query.php?user={name}&t={token}", req.origin());
     let res = match format {

@@ -233,21 +233,29 @@ impl Accounts {
         let pair = util::unb64(what).filter(|_| how.eq_ignore_ascii_case("basic"));
         let pair = pair.map(|p| String::from_utf8_lossy(&p).into_owned());
         match pair.as_deref().and_then(|p| p.split_once(':')) {
-            Some((name, word)) => self.check(req, name, word),
+            Some((name, word)) => self.app(req, name, word),
             None => Ok(None),
         }
     }
 
-    /// Whether the password or a device's token belongs to the name: that of
-    /// the account, or the one either old program knows. Whoever guesses too
-    /// often gets 429.
-    pub fn check(&self, req: &Req, name: &str, word: &str) -> Result<Option<Me>> {
+    /// Whether an app may ask in this name, with its own token or the password.
+    pub fn app(&self, req: &Req, name: &str, word: &str) -> Result<Option<Me>> {
+        if let Some(me) = self.session(word, true)?
+            && self.called(name)?.iter().any(|w| w.0.id == me.id)
+        {
+            return Ok(Some(me));
+        }
+        self.check(req, name, word)
+    }
+
+    /// Who the name can mean, with the passwords that count for each: that of
+    /// the account, or the one either old program knows.
+    fn called(&self, name: &str) -> Result<Vec<(Me, String)>> {
         let app = crate::server();
         let name = name.trim();
         let books = |id: i64| -> Result<Option<people::User>> { people::user(&*app.books.db()?, id) };
         let user = people::named(&*app.books.db()?, name)?.filter(|u| !u.guest());
         let reader = app.feeds.user(name)?.map(|u| u.name.clone());
-        // Who the name can mean, with the passwords that count for each.
         let mut who: Vec<(Me, String)> = vec![];
         for me in self.all()? {
             let own = me.name.to_lowercase() == name.to_lowercase();
@@ -263,16 +271,24 @@ impl Accounts {
                 who.push((me.clone(), user.conf()?.get("passwordHash").text()));
             }
         }
-        if let Some(me) = self.session(word, true)?
-            && who.iter().any(|w| w.0.id == me.id)
-        {
+        Ok(who)
+    }
+
+    /// Whether the password belongs to the name. An app's token does not count:
+    /// whoever has one could make themselves at home with it. Whoever guesses
+    /// too often gets 429.
+    pub fn check(&self, req: &Req, name: &str, word: &str) -> Result<Option<Me>> {
+        let (name, who) = (name.trim(), self.called(name)?);
+        let sum = |stored: &str| hash(&format!("{name}\0{word}\0{stored}"));
+        let known = || who.iter().find(|w| lock(&self.known).contains(&sum(&w.1))).map(|w| w.0.clone());
+        if let Some(me) = known() {
             return Ok(Some(me));
         }
-        let sum = |stored: &str| hash(&format!("{name}\0{word}\0{stored}"));
-        if let Some((me, _)) = who.iter().find(|w| lock(&self.known).contains(&sum(&w.1))) {
-            return Ok(Some(me.clone()));
+        let _turn = self.keeper.may_try(req.from())?;
+        // Apps ask for many things at once; the first of them was right.
+        if let Some(me) = known() {
+            return Ok(Some(me));
         }
-        self.keeper.may_try(req.from())?;
         for (me, stored) in &who {
             if people::fits(stored, word) || stored.starts_with("$2") && crypt::fits(word, stored) {
                 self.keeper.welcome(req.from());
@@ -434,7 +450,7 @@ impl Accounts {
 
     /// Whether this is the code from the log.
     pub fn knows(&self, req: &Req, code: &str) -> Result<bool> {
-        self.keeper.may_try(req.from())?;
+        let _turn = self.keeper.may_try(req.from())?;
         let right = lock(&self.code).as_ref().is_some_and(|c| util::same(c, &code.trim().to_uppercase()));
         if !right {
             self.keeper.refused(req.from());

@@ -64,7 +64,8 @@ impl<'a> Here<'a> {
         if !user.conf()?.get("enabled").yes() {
             bail!(Status(403));
         }
-        Ok(Some(Here { app, me, site: app.site(user)? }))
+        let site = Site { stranger: me.is_none(), ..app.site(user)? };
+        Ok(Some(Here { app, me, site }))
     }
 
     /// Only the owner may change something.
@@ -245,7 +246,7 @@ fn list(here: &Here, req: &Req) -> Result<Res> {
     let way = Way::of(&args);
     let since = Some(args.int("t")).filter(|t| *t > 0).unwrap_or(time::now());
     let db = here.site.user.db();
-    let (tree, labels) = (store::tree(&db)?, store::labels(&db)?);
+    let (tree, labels) = (here.site.tree(&db)?, store::labels(&db)?);
     let view = way.view(here, &args, &tree, &labels)?;
     let mut ids = Pick { limit: view.count + 1, since, ..view.pick() }.ids(&db)?;
     let more = if ids.len() as i64 > view.count { ids.pop() } else { None };
@@ -668,7 +669,9 @@ pub fn found(me: Option<&Me>, words: &str, most: i64) -> Result<String> {
     };
     let query = view::search(&here.site, words, false)?;
     let db = here.site.user.db();
-    let ids = Pick { of: Of::Shown, query: Some(&query), limit: most, ..Pick::default() }.ids(&db)?;
+    let stranger = here.site.stranger;
+    let pick = Pick { of: Of::Shown, query: Some(&query), limit: most, stranger, ..Pick::default() };
+    let ids = pick.ids(&db)?;
     let entries = store::entries(&db, &ids, "''")?;
     let feeds = store::feeds(&db)?;
     let mut out = String::new();

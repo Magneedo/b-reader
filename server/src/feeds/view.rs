@@ -28,6 +28,7 @@ pub struct View {
     pub from: i64,
     pub min: i64,
     pub max: i64,
+    pub stranger: bool,
 }
 
 /// Orders that an address may ask for.
@@ -162,7 +163,7 @@ impl View {
             about,
             unread,
             state,
-            query: self::search(site, &search, true)?,
+            query: self::search(site, &search, !site.stranger)?,
             search,
             sort,
             up: order == "ASC",
@@ -172,6 +173,7 @@ impl View {
             from: args.int("cid").max(0),
             min: if hours > 0 { (time::now() - hours.min(1 << 30) * 3600).max(1) * 1_000_000 } else { 0 },
             max: args.int("idMax").max(0),
+            stranger: site.stranger,
         })
     }
 
@@ -188,6 +190,7 @@ impl View {
             limit: self.count,
             skip: self.skip,
             since: 0,
+            stranger: self.stranger,
         }
     }
 

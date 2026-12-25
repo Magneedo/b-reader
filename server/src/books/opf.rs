@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::types::Value;
 use serde_json::json;
 
@@ -14,8 +14,8 @@ use super::tags::{Kind, pieces};
 use crate::add;
 use crate::dom::{self, Dom};
 use crate::html::esc;
-use crate::zip::Zip;
-use crate::{text, util};
+use crate::util;
+use crate::zip::{Zip, damaged};
 
 /// A file of the book.
 pub struct Item {
@@ -60,11 +60,13 @@ pub fn join(from: &str, to: &str) -> String {
 }
 
 fn package(zip: &Zip) -> Result<(String, String)> {
-    let container = text::decode(&zip.read("META-INF/container.xml")?, None);
+    let container = zip.read_text("META-INF/container.xml")?;
     let d = dom::parse_xml(&container);
-    let name =
-        d.find(0, "rootfile").and_then(|r| d.attr(r, "full-path")).context("the book names no package")?;
-    Ok((name.to_string(), text::decode(&zip.read(name)?, None)))
+    let name = d
+        .find(0, "rootfile")
+        .and_then(|r| d.attr(r, "full-path"))
+        .ok_or_else(|| damaged("the book names no package"))?;
+    Ok((name.to_string(), zip.read_text(name)?))
 }
 
 impl Package {

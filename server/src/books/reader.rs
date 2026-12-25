@@ -258,7 +258,7 @@ fn contents(zip: &Zip) -> Result<Value> {
             && (d.attr(i, "property") == Some("rendition:layout") && d.text(i).trim() == "pre-paginated"
                 || d.attr(i, "name") == Some("fixed-layout") && d.attr(i, "content") == Some("true"))
     });
-    let read = |path: &str| zip.read(path).map(|data| text::decode(&data, None)).unwrap_or_default();
+    let read = |path: &str| zip.read_text(path).unwrap_or_default();
     let mut toc = Toc { places: &places, from: "", list: vec![] };
     let nav = package.items.iter().find(|i| i.properties.split(' ').any(|p| p == "nav"));
     let ncx = package.items.iter().find(|i| i.mime == "application/x-dtbncx+xml");
@@ -343,7 +343,7 @@ fn address(path: &str) -> String {
 /// A file of the book: chapters cleaned, pictures, fonts and styles as they
 /// are, nothing else.
 fn within(zip: &Zip, name: &str) -> Result<Res> {
-    let data = zip.entry(zip.find(name).ok_or(Status(404))?)?;
+    let i = zip.find(name).ok_or(Status(404))?;
     let ending = name.rsplit_once('.').map_or(String::new(), |n| n.1.to_ascii_lowercase());
     let mime = match ending.as_str() {
         "css" => "text/css; charset=utf-8",
@@ -358,19 +358,20 @@ fn within(zip: &Zip, name: &str) -> Result<Res> {
         _ => match comic::picture(name) {
             Some(mime) => mime,
             None => {
-                let start =
-                    data.iter().find(|b| !matches!(b, b' ' | b'\n' | b'\r' | b'\t' | 0xef | 0xbb | 0xbf));
-                if start != Some(&b'<') && !matches!(ending.as_str(), "xhtml" | "html" | "htm" | "xml") {
+                let page = zip.text(i)?;
+                if !page.trim_start().starts_with('<')
+                    && !matches!(ending.as_str(), "xhtml" | "html" | "htm" | "xml")
+                {
                     bail!(Status(404));
                 }
-                return Ok(chapter(&cleaned(&text::decode(&data, None))));
+                return Ok(chapter(&cleaned(&page)));
             }
         },
     };
     if ending == "css" {
-        return Ok(Res::new(200, mime, text::decode(&data, None).into_bytes()));
+        return Ok(Res::new(200, mime, zip.text(i)?.into_bytes()));
     }
-    Ok(Res::new(200, mime, data))
+    Ok(Res::new(200, mime, zip.entry(i)?))
 }
 
 fn chapter(inside: &str) -> Res {

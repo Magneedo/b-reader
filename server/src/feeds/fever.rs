@@ -157,7 +157,7 @@ fn user(app: &Rss, req: &Req, key: &str) -> Result<Option<Arc<User>>> {
     if key.is_empty() || key.len() > 128 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(None);
     }
-    app.keeper.may_try(req.from())?;
+    let _turn = app.keeper.may_try(req.from())?;
     if let Ok(name) = std::fs::read_to_string(app.fever_key(key)?)
         && let Some(user) = app.user(name.trim())?
     {

@@ -70,7 +70,7 @@ impl Books {
         if named.is_some_and(|u| u.guest()) && guest.is_some() {
             return Ok(guest.map(|g| Me::new(g, set)));
         }
-        let Some(user) = crate::server().accounts.check(req, name, password)?.and_then(|m| m.books) else {
+        let Some(user) = crate::server().accounts.app(req, name, password)?.and_then(|m| m.books) else {
             return Ok(None);
         };
         Ok(people::user(&*self.db()?, user)?.map(|u| Me::new(u, set)))

@@ -103,10 +103,16 @@ pub struct Entry {
 }
 
 impl Feed {
-    /// Its name, or its address without the beginning.
+    /// Its name, or where it is, without what may be secret in its address.
     pub fn title(&self) -> &str {
+        if !self.name.is_empty() {
+            return &self.name;
+        }
         let bare = self.url.split_once("://").map_or(&*self.url, |u| u.1);
-        if self.name.is_empty() { bare.trim_start_matches("www.") } else { &self.name }
+        let bare = bare.split(['?', '#']).next().unwrap_or("");
+        let host = bare.find('/').unwrap_or(bare.len());
+        let bare = bare[..host].rfind('@').map_or(bare, |at| &bare[at + 1..]);
+        bare.trim_start_matches("www.")
     }
 
     /// The page it belongs to, or else its own address.
@@ -469,13 +475,16 @@ pub struct Pick<'a> {
     pub skip: i64,
     /// Articles read since this second still count as unread, 0 for none.
     pub since: i64,
+    /// Leaves out hidden feeds, whatever else is asked for.
+    pub stranger: bool,
 }
 
 impl Default for Pick<'_> {
     fn default() -> Self {
         let sort = ("id", false);
         let (of, state, query, from, min, max) = (Of::Main, 0, None, 0, 0, 0);
-        Pick { of, state, query, sort, then: sort, from, min, max, limit: -1, skip: 0, since: 0 }
+        let (limit, skip, since, stranger) = (-1, 0, 0, false);
+        Pick { of, state, query, sort, then: sort, from, min, max, limit, skip, since, stranger }
     }
 }
 
@@ -507,6 +516,9 @@ impl Pick<'_> {
             Of::Kept => {
                 sql.push_str("(e.is_favorite=1 OR EXISTS (SELECT 1 FROM entrytag WHERE id_entry=e.id))")
             }
+        }
+        if self.stranger {
+            add!(sql, " AND f.priority>{HIDDEN}");
         }
         let mut state = vec![];
         let mut wants = |yes: i64, no: i64, column: &str| match (self.state & yes != 0, self.state & no != 0)

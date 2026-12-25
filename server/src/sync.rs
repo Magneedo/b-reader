@@ -347,7 +347,12 @@ impl Sync {
 fn sign_in(req: &mut Req, accounts: &Accounts) -> Result<Res> {
     let asked: Value = serde_json::from_slice(&req.body(64 << 10)?).map_err(|_| Status(400))?;
     let text = |name: &str| asked[name].as_str().unwrap_or("");
-    let Some(me) = accounts.check(req, text("name"), text("password"))? else { bail!(Status(401)) };
+    let (name, word) = (text("name"), text("password"));
+    let Some(me) = accounts.app(req, name, word)? else { bail!(Status(401)) };
+    if accounts.token(word)?.is_some() {
+        // A token makes no others, or taking it back would not end it.
+        return Ok(Res::json(&json!({ "token": word })));
+    }
     let device = Some(text("device").trim()).filter(|d| !d.is_empty()).unwrap_or("B-Reader");
     let token = accounts.new_device(&me, device)?;
     Ok(Res::json(&json!({ "token": token })).with("Cache-Control", "no-store"))

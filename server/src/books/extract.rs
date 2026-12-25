@@ -180,7 +180,7 @@ fn cover(zip: &Zip, package: &Package, d: &Dom, named: Option<&str>) -> Option<V
         if picture(&page).is_some() {
             return zip.read(&page).ok();
         }
-        let html = text::decode(&zip.read(&page).ok()?, None);
+        let html = zip.read_text(&page).ok()?;
         let d = dom::parse(&html);
         let from = d.descendants(0).find_map(|i| match d.name(i) {
             "img" => d.attr(i, "src"),

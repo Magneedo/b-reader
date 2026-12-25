@@ -37,11 +37,10 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
         let db = here.site.user.db();
         let e = store::entries(&db, &[id], "content")?.pop().ok_or(Status(404))?;
         let feed = store::feed_by_id(&db, e.feed)?.ok_or(Status(404))?;
-        // Guests see what the public lists show.
-        if here.me.is_none() && feed.priority < store::CATEGORY {
+        if here.site.stranger && feed.priority <= store::HIDDEN {
             bail!(Status(403));
         }
-        let (tree, labels) = (store::tree(&db)?, store::labels(&db)?);
+        let (tree, labels) = (here.site.tree(&db)?, store::labels(&db)?);
         let view = way.view(here, &args, &tree, &labels)?;
         let near = |back: bool| -> Result<Option<i64>> {
             let pick = view.pick();
@@ -78,10 +77,10 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
 
     let full = here.me.is_some() && args.get("full") == "1" && !link.is_empty();
     let mut trouble = "";
-    let mut body = pure::pure(&e.content, &link) + &attached(&e);
+    let mut body = pure::shown(&e.content, &link) + &attached(&e);
     if full {
         match fetched(here, &feed, &link) {
-            Ok(text) => body = text,
+            Ok(text) => body = pure::shown(&text, ""),
             Err(err) => {
                 eprintln!("<6>full text: {err:#}");
                 trouble = "The full text could not be found on the site.";

@@ -114,7 +114,7 @@ fn answer(app: &Rss, req: &mut Req) -> Result<Res> {
     if parts.len() < 4 || parts[..3] != ["reader", "api", "0"] {
         bail!(Status(400));
     }
-    let Some(user) = user else { bail!(Status(401)) };
+    let Some((user, login)) = user else { bail!(Status(401)) };
     let what = (parts[3], parts.get(4).copied().unwrap_or(""));
     if what == ("subscription", "import") && req.is_post() {
         let list = req.body(16 << 20)?;
@@ -148,19 +148,19 @@ fn answer(app: &Rss, req: &mut Req) -> Result<Res> {
             None => bail!(Status(400)),
         },
         ("edit-tag", _) => {
-            allowed(app, &user, &ask)?;
+            allowed(&login, &ask)?;
             mark(&user, &ask)
         }
         ("rename-tag", _) => {
-            allowed(app, &user, &ask)?;
+            allowed(&login, &ask)?;
             rename(&user, ask.form.get("s"), ask.form.get("dest"))
         }
         ("disable-tag", _) => {
-            allowed(app, &user, &ask)?;
+            allowed(&login, &ask)?;
             disable(&user, ask.form.all("s").first().map_or("", String::as_str))
         }
         ("mark-all-as-read", _) => {
-            allowed(app, &user, &ask)?;
+            allowed(&login, &ask)?;
             mark_all(
                 &user,
                 ask.form.get("s"),
@@ -168,7 +168,7 @@ fn answer(app: &Rss, req: &mut Req) -> Result<Res> {
             )
         }
         ("token", _) => {
-            Ok(Res::new(200, "text/html; charset=UTF-8", format!("{}\n", token(app, &user)?).into_bytes()))
+            Ok(Res::new(200, "text/html; charset=UTF-8", format!("{}\n", token(&login)).into_bytes()))
         }
         ("user-info", _) => {
             let (name, conf) = (Val::from(&*user.name), user.conf()?);
@@ -206,18 +206,21 @@ fn secret(app: &Rss, user: &User) -> Result<String> {
     Ok(util::sha1(format!("{salt}{}{hash}", user.name).as_bytes()))
 }
 
-fn authorized(app: &Rss, req: &Req) -> Result<Option<Arc<User>>> {
+/// Who asks, and with what.
+fn authorized(app: &Rss, req: &Req) -> Result<Option<(Arc<User>, String)>> {
     let Some(login) = authorization(req) else { return Ok(None) };
     let Some((name, given)) = login.split_once('/') else { return Ok(None) };
     if !is_name(name) {
         bail!(Status(400));
     }
     let Some(user) = app.user(name)? else { bail!(Status(401)) };
-    let right = util::same(&secret(app, &user)?, given) || device(name, given)?.as_ref() == Some(&user.name);
-    if !user.conf()?.get("enabled").yes() || !right {
+    let conf = user.conf()?;
+    // Without a password for apps the secret would be the same for ever.
+    let known = !conf.get("apiPasswordHash").str().is_empty() && util::same(&secret(app, &user)?, given);
+    if !conf.get("enabled").yes() || !known && device(name, given)?.as_ref() != Some(&user.name) {
         bail!(Status(401));
     }
-    Ok(Some(user))
+    Ok(Some((user, given.to_string())))
 }
 
 /// Whose feeds an app may read with a token of `/sync/sign-in`, that belongs to
@@ -236,7 +239,7 @@ fn login(app: &Rss, req: &Req, name: &str, word: &str) -> Result<Res> {
     if !is_name(name) {
         bail!(Status(400));
     }
-    app.keeper.may_try(req.from())?;
+    let _turn = app.keeper.may_try(req.from())?;
     let user = app.user(name)?;
     let hash = match &user {
         Some(user) => user.conf()?.get("apiPasswordHash").str().to_string(),
@@ -255,17 +258,17 @@ fn entered(auth: &str) -> Res {
     Res::new(200, "text/plain; charset=UTF-8", body.into_bytes())
 }
 
-/// What changes must carry; as long as Google's was.
-fn token(app: &Rss, user: &User) -> Result<String> {
-    Ok(format!("{:Z<57}", secret(app, user)?))
+/// What changes must carry: the app's own login, as long as Google's was.
+fn token(login: &str) -> String {
+    format!("{login:Z<57}")
 }
 
 /// Some apps send no token with a change, or only an "x". The header with the
 /// login came along anyway, and no foreign page can send that.
-fn allowed(app: &Rss, user: &User, ask: &Ask) -> Result<()> {
+fn allowed(login: &str, ask: &Ask) -> Result<()> {
     match ask.form.get("T") {
         "" | "x" => Ok(()),
-        given if util::same(given, &token(app, user)?) => Ok(()),
+        given if util::same(given, &token(login)) => Ok(()),
         _ => bail!(Status(401)),
     }
 }
@@ -576,12 +579,13 @@ pub fn item(out: &mut String, e: &Entry, feed: &Feed, category: &str, export: bo
         quote(out, &plain(tag));
     }
     add!(out, "],\"origin\":{{\"streamId\":\"feed/{}\",\"htmlUrl\":", feed.id);
-    quote(out, &plain(&feed.site));
+    let site = plain(&feed.site);
+    quote(out, &if export { super::public(&site) } else { site });
     out.push_str(",\"title\":");
     quote(out, &name(feed.title(), true));
     if export {
         out.push_str(",\"feedUrl\":");
-        quote(out, &plain(&without_login(&feed.url)));
+        quote(out, &super::public(&plain(&feed.url)));
     }
     if export {
         out.push_str("},\"content\":{\"content\":");

@@ -9,18 +9,20 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use super::opf::Package;
 use super::tags::{Kind, Piece, pieces};
 use crate::add;
+use crate::dom;
 use crate::html::esc;
-use crate::zip::{Writer, Zip};
-use crate::{dom, text};
+use crate::zip::{Entry, Writer, Zip, damaged};
 
 /// What Kobo's own books say in every page; without it pages begin lower.
 const STYLE: &str = "<style type=\"text/css\" class=\"kobostylehacks\">\
     div#book-inner { margin-top: 0; margin-bottom: 0;}</style>";
+/// All pages of a book, unpacked; long books have a few MB.
+const MOST: u64 = 256 << 20;
 const TITLE_PAGE: &str = "kobo-title.xhtml";
 /// Left behind by other programs.
 const LITTER: [&str; 4] =
@@ -40,13 +42,17 @@ const BARE: [&str; 11] =
 pub fn convert(from: &Path, to: File) -> Result<()> {
     let zip = Zip::open(from)?;
     if zip.find("META-INF/rights.xml").is_some() {
-        bail!("the book is locked");
+        return Err(damaged("the book is locked"));
     }
     let package = Package::read(&zip)?;
     let pages: HashSet<&str> = package.items.iter().filter(|i| i.page()).map(|i| i.path.as_str()).collect();
+    let size = |e: &Entry| if pages.contains(e.name.as_str()) { e.size } else { 0 };
+    if zip.entries.iter().map(size).fold(0, u64::saturating_add) > MOST {
+        return Err(damaged("the book is too large"));
+    }
     let first = package.spine.first().map(|i| package.items[*i].path.as_str()).unwrap_or("");
-    let first = zip.read(first).map_or(String::new(), |data| {
-        let bare = needs_title(first, &text::decode(&data, None));
+    let first = zip.read_text(first).map_or(String::new(), |text| {
+        let bare = needs_title(first, &text);
         if bare { title_page(&package) } else { String::new() }
     });
     let mut out = Writer::new(BufWriter::new(to));
@@ -60,7 +66,7 @@ pub fn convert(from: &Path, to: File) -> Result<()> {
         if name == package.name {
             out.add(name, listed(&package.text, !first.is_empty()).as_bytes(), true)?;
         } else if pages.contains(name) {
-            out.add(name, page(&text::decode(&zip.entry(i)?, None)).as_bytes(), true)?;
+            out.add(name, page(&zip.text(i)?).as_bytes(), true)?;
         } else {
             out.copy(&zip, i)?;
         }

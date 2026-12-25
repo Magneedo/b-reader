@@ -428,10 +428,12 @@ pub fn install(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         let mut left = LEFT.get();
         let found = regex.as_ref().as_ref().is_some_and(|r| r.fits(&text, &mut left));
         LEFT.set(left);
-        if left == 0 { Err(rusqlite::Error::UserFunctionError("too slow".into())) } else { Ok(found) }
+        if left == 0 { Err(rusqlite::Error::UserFunctionError(COSTLY.into())) } else { Ok(found) }
     })
 }
 
+/// What a search ends with whose patterns take too long.
+pub const COSTLY: &str = "too slow";
 /// The work all patterns of one search may cause; about a third of a second.
 const WORK: usize = 60_000_000;
 

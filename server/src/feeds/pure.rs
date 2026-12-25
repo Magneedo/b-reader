@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use crate::add;
 use crate::dom::{self, Dom, NONE};
+use crate::{add, clean};
 
 /// Tags that stay. Others go and leave what they hold.
 const TAGS: &[&str] = &[
@@ -240,6 +240,27 @@ pub fn pure(html: &str, base: &str) -> String {
     let dom = dom::parse(&text);
     let Some(top) = dom.find(0, "body") else { return String::new() };
     write(&dom, top, base)
+}
+
+/// What is stored, for a page of ours: as `pure`, but without what a browser
+/// reads by other rules than these, and links only lead to places.
+pub fn shown(html: &str, base: &str) -> String {
+    const ODD: &[&str] = &["button", "canvas", "datalist", "dialog", "noframes", "select", "textarea", "xmp"];
+    let html = pure(html, base);
+    let mut dom = dom::parse(&html);
+    let all: Vec<u32> = dom.descendants(0).collect();
+    for i in all {
+        if ODD.contains(&dom.name(i)) {
+            dom.nodes[i as usize].name = "span".into();
+        }
+        for key in ["href", "src", "poster"] {
+            let good = |to: &str| clean::harmless(to) || key != "href" && to.starts_with("data:image/");
+            if dom.attr(i, key).is_some_and(|to| !good(to)) {
+                dom.drop_attr(i, key);
+            }
+        }
+    }
+    dom.find(0, "body").map_or(String::new(), |top| write(&dom, top, ""))
 }
 
 /// The same for what is already a tree: everything in `top`.
@@ -620,6 +641,30 @@ mod tests {
         }
         assert_eq!(pure("<a href=x>y</a>", ""), "<a href=\"x\">y</a>");
         assert!(pure(&"<b><i>".repeat(100_000), "").len() > 1000);
+    }
+
+    #[test]
+    fn shows() {
+        for (html, want) in [
+            // Browsers read <xmp> in here as text up to its end, wherever that stands.
+            (
+                "<math><mi><xmp><a title='</xmp><form action=/x><button>b'>t</a></xmp></mi></math>",
+                "<math><mi><span><a title=\"</xmp><form action=/x><button>b\">t</a></span></mi></math>",
+            ),
+            (
+                "<textarea><b>x</b></textarea><button>y</button>",
+                "<span>&lt;b&gt;x&lt;/b&gt;</span><span>y</span>",
+            ),
+            ("<a href='java\nscript:x()'>a</a><a href='\u{1}javascript:x()'>b</a>", "<a>a</a><a>b</a>"),
+            ("<a href='jAvascript:x()'>a</a><img src='x:y'>", "<a>a</a><img>"),
+            (
+                "<a href=c>a</a><a href='mailto:a@b.c'>b</a>",
+                "<a href=\"https://base.example/a/c\">a</a><a href=\"mailto:a@b.c\">b</a>",
+            ),
+            ("<img src='data:image/png;base64,AA'>", "<img src=\"data:image/png;base64,AA\">"),
+        ] {
+            assert_eq!(shown(html, BASE), want, "{html}");
+        }
     }
 
     #[test]

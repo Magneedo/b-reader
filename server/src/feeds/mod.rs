@@ -12,7 +12,7 @@ mod manage;
 mod parse;
 mod place;
 mod pure;
-mod query;
+pub mod query;
 mod regex;
 mod scrape;
 mod share;
@@ -30,9 +30,10 @@ use rusqlite::Connection;
 
 use crate::http::{self, App, Req, Res, Status};
 use crate::session::Keeper;
-use crate::time::{self, Zone};
+use crate::time::Zone;
 use crate::util;
 use conf::{Conf, Val};
+use store::Category;
 
 pub struct Rss {
     data: PathBuf,
@@ -57,6 +58,8 @@ pub struct Site {
     pub conf: Arc<Conf>,
     pub system: Arc<Conf>,
     pub zone: Arc<Zone>,
+    /// Whether nobody knows who asks: hidden feeds are none of their business.
+    pub stranger: bool,
 }
 
 /// Parameters; when one is there twice the last one counts.
@@ -198,59 +201,32 @@ impl Rss {
             }
             held.1.clone()
         };
-        Ok(Site { user, conf, system, zone })
+        Ok(Site { user, conf, system, zone, stranger: false })
     }
 
-    /// Who asks: somebody signed in, somebody with a token in the address, or
-    /// anybody when everybody may read.
-    pub fn guest(&self, req: &Req, args: &Args) -> Result<Option<Guest>> {
+    /// Whose lists somebody may read: their own when they are signed in or have
+    /// the token for them, or the usual user's when everybody may read.
+    pub fn guest(&self, req: &Req, args: &Args) -> Result<Option<Site>> {
         let system = self.system()?;
         let usual = system.get("default_user").str();
-        let signed = match system.get("auth_type").str() {
-            "none" => self.user(usual)?,
-            "http_auth" => {
-                let name = req.header("remote-user").or(req.header("x-webauth-user"));
-                name.map_or(Ok(None), |name| self.user(name))?
-            }
-            _ => self.signed(req, &system)?,
-        };
-        if let Some(user) = signed.filter(|u| u.conf().is_ok_and(|c| c.get("enabled").yes())) {
-            let admin = user.name == usual || user.conf()?.get("is_admin").yes();
-            return Ok(Some(Guest { site: self.site(user)?, signed: true, admin }));
+        let enabled = |u: &Arc<User>| u.conf().is_ok_and(|c| c.get("enabled").yes());
+        let own = crate::server().accounts.visitor(req)?.and_then(|me| me.feeds);
+        if let Some(user) = own.map_or(Ok(None), |name| self.user(&name))?.filter(enabled) {
+            return Ok(Some(self.site(user)?));
         }
         let (name, token) = (args.get("user"), args.get("token"));
-        let mut open = None;
         if !token.is_empty()
-            && let Some(user) = self.user(name)?
+            && let Some(user) = self.user(name)?.filter(enabled)
+            && util::same(user.conf()?.get("token").str(), token)
         {
-            let conf = user.conf()?;
-            if conf.get("enabled").yes() && util::same(conf.get("token").str(), token) {
-                open = Some(user);
-            }
+            return Ok(Some(self.site(user)?));
         }
-        if open.is_none() && system.get("allow_anonymous").yes() && (name.is_empty() || name == usual) {
-            open = self.user(usual)?.filter(|u| u.conf().is_ok_and(|c| c.get("enabled").yes()));
-        }
-        open.map(|user| Ok(Guest { site: self.site(user)?, signed: false, admin: false })).transpose()
-    }
-
-    /// The old app's own sign-in: a cookie names a file, and in it stand the
-    /// user and the hash of the password at that time.
-    fn signed(&self, req: &Req, system: &Conf) -> Result<Option<Arc<User>>> {
-        let Some(token) = req.cookie(COOKIE).filter(|t| t.len() < 200 && is_token(t)) else {
-            return Ok(None);
-        };
-        let path = self.data.join("tokens").join(format!("{token}.txt"));
-        let Ok(text) = std::fs::read_to_string(&path) else { return Ok(None) };
-        if conf::stamp(&path).0 + lasts(system) < time::now() {
-            let _ = std::fs::remove_file(path);
+        let open = system.get("allow_anonymous").yes() || system.get("auth_type").str() == "none";
+        if !open || !(name.is_empty() || name == usual) {
             return Ok(None);
         }
-        let Some((name, hash)) = text.split_once('\t') else { return Ok(None) };
-        let user = self.user(name.trim())?;
-        Ok(user.filter(|u| {
-            u.conf().is_ok_and(|c| !hash.is_empty() && util::same(c.get("passwordHash").str(), hash.trim()))
-        }))
+        let user = self.user(usual)?.filter(enabled);
+        user.map(|user| Ok(Site { stranger: true, ..self.site(user)? })).transpose()
     }
 
     /// The file that names the owner of a Fever key.
@@ -260,23 +236,16 @@ impl Rss {
     }
 }
 
-/// Somebody who may read here.
-pub struct Guest {
-    pub site: Site,
-    /// Whether they also may change things, and others' things.
-    pub signed: bool,
-    pub admin: bool,
-}
-
-const COOKIE: &str = "FreshRSS_login";
-
-fn is_token(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
-/// How many seconds a sign-in is good for.
-fn lasts(system: &Conf) -> i64 {
-    system.get("limits").get("cookie_duration").int().filter(|n| *n > 0).unwrap_or(7_776_000)
+impl Site {
+    /// All categories with the feeds that whoever asks may know of.
+    pub fn tree(&self, db: &Connection) -> Result<Vec<Category>> {
+        let mut all = store::tree(db)?;
+        if self.stranger {
+            all.iter_mut().for_each(|c| c.feeds.retain(|f| f.priority > store::HIDDEN));
+            all.retain(|c| !c.feeds.is_empty());
+        }
+        Ok(all)
+    }
 }
 
 impl User {
@@ -313,10 +282,10 @@ impl App for &'static Rss {
 
 fn page(app: &Rss, req: &mut Req) -> Result<Res> {
     let args = Args(req.args());
-    let Some(Guest { site, .. }) = app.guest(req, &args)? else { bail!(Status(403)) };
+    let Some(site) = app.guest(req, &args)? else { bail!(Status(403)) };
     let (tree, labels) = {
         let db = site.user.db();
-        (store::tree(&db)?, store::labels(&db)?)
+        (site.tree(&db)?, store::labels(&db)?)
     };
     let view = view::View::of(&site, &args, &tree, &labels)?;
     match args.get("a") {
@@ -370,6 +339,21 @@ pub fn plain(text: &str) -> String {
     out
 }
 
+/// An address for others: without a name and password in it, and without what
+/// looks like a key behind the "?".
+pub fn public(url: &str) -> String {
+    const KEYS: [&str; 8] = ["auth", "key", "pass", "private", "pwd", "secret", "sig", "token"];
+    let url = greader::without_login(url);
+    let (rest, mark) = url.find('#').map_or((&*url, ""), |at| url.split_at(at));
+    let Some((path, query)) = rest.split_once('?') else { return url };
+    let secret = |part: &&str| {
+        let name = util::decode(part.split('=').next().unwrap_or("")).to_ascii_lowercase();
+        KEYS.iter().any(|k| name.contains(k))
+    };
+    let left: Vec<&str> = query.split('&').filter(|p| !secret(p)).collect();
+    format!("{path}{}{}{mark}", if left.is_empty() { "" } else { "?" }, left.join("&"))
+}
+
 // ---------------------------------------------------------------- passwords
 
 pub fn is_name(name: &str) -> bool {
@@ -413,6 +397,20 @@ mod tests {
             assert!(crypt::fits("rasmuslerdorf", &known.replace("$2y$", kind)), "{kind}");
         }
         assert!(!crypt::fits("", "") && !crypt::fits("x", "x") && !crypt::fits("a\0b", known));
+    }
+
+    #[test]
+    fn addresses_for_others() {
+        for (own, others) in [
+            ("https://a:b@x.org/f?channel_id=1&n=2#m", "https://x.org/f?channel_id=1&n=2#m"),
+            ("https://x.org/f?api_key=s&page=1&Access%54oken=s", "https://x.org/f?page=1"),
+            ("https://x.org/f?password=s", "https://x.org/f"),
+            ("https://x.org/a@b", "https://x.org/a@b"),
+        ] {
+            assert_eq!(public(own), others);
+        }
+        let feed = store::Feed { url: "https://me:word@www.x.org/f?key=s".into(), ..Default::default() };
+        assert_eq!(feed.title(), "x.org/f");
     }
 
     #[test]

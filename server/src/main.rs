@@ -84,7 +84,9 @@ impl Server {
             bail!(Status(403));
         }
         let me = match self.accounts.visitor(req)? {
-            None => self.accounts.device(req)?,
+            // Apps get files here and nothing else, so that a token that was
+            // taken back leaves nothing behind.
+            None if matches!(first, "cover" | "download") && !req.is_post() => self.accounts.device(req)?,
             me => me,
         };
         let wrong = match self.pages(req, me.as_ref(), first) {
@@ -107,7 +109,12 @@ impl Server {
                 Ok(Res::redirect(if feeds { "/feeds" } else { "/library" }))
             }
             "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
-            "feeds" => feeds::web::serve(req, me),
+            "feeds" => feeds::web::serve(req, me).map_err(|e| {
+                match format!("{e:#}").contains(feeds::query::COSTLY) {
+                    true => Status(400).into(),
+                    false => e,
+                }
+            }),
             "search" => self.search(req, me),
             "settings" => settings::serve(req, me),
             "reading" if req.is_post() => reading::save(req, me.ok_or(Status(403))?),

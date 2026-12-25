@@ -1,14 +1,32 @@
 //! ZIP archives (EPUB): the directory once, then single entries; and writing
 //! one, with untouched entries copied as they are packed.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Error, Result};
 use miniz_oxide::{deflate, inflate};
+
+use crate::http::Status;
+use crate::text;
+
+/// What an entry and a text may take unpacked: a small archive can hold a lot
+/// of nothing.
+const MOST: u64 = 24 << 20;
+const MOST_TEXT: u64 = 8 << 20;
+/// Large texts wait for each other, so that few of them are in memory at once.
+const LARGE: u64 = 1 << 20;
+static TURN: Mutex<()> = Mutex::new(());
+
+/// The archive is at fault, not this program.
+pub fn damaged(why: impl Into<String>) -> Error {
+    Error::new(Status(422)).context(why.into())
+}
 
 pub struct Entry {
     pub name: String,
@@ -24,6 +42,7 @@ pub struct Zip {
     file: File,
     pub entries: Vec<Entry>,
     index: HashMap<String, usize>,
+    turn: OnceCell<MutexGuard<'static, ()>>,
 }
 
 fn int(b: &[u8], at: usize, len: usize) -> Option<u64> {
@@ -56,10 +75,10 @@ impl Zip {
     }
 
     pub fn of(file: File) -> Result<Zip> {
-        let entries = Zip::directory(&file).context("not a readable zip archive")?;
+        let entries = Zip::directory(&file).ok_or_else(|| damaged("not a readable zip archive"))?;
         // The last entry of a name counts, as in other readers.
         let index = entries.iter().enumerate().map(|(i, e)| (e.name.clone(), i)).collect();
-        Ok(Zip { file, entries, index })
+        Ok(Zip { file, entries, index, turn: OnceCell::new() })
     }
 
     fn directory(file: &File) -> Option<Vec<Entry>> {
@@ -84,7 +103,7 @@ impl Zip {
         }
         // Bytes put in front of an archive shift every address in it.
         let shift = start.checked_sub(size)?.checked_sub(at)?;
-        if size > 64 << 20 || count > 100_000 {
+        if size > 16 << 20 || count > 100_000 {
             return None;
         }
         let d = read(at + shift, size)?;
@@ -127,7 +146,9 @@ impl Zip {
             entries.push(e);
             p = extra_end + note;
         }
-        (entries.len() as u64 == count).then_some(entries)
+        // Entries that share their bytes would unpack to more than any disk has.
+        let all: u64 = entries.iter().map(|e| e.packed).fold(0, u64::saturating_add);
+        (entries.len() as u64 == count && all <= len).then_some(entries)
     }
 
     pub fn find(&self, name: &str) -> Option<usize> {
@@ -135,37 +156,53 @@ impl Zip {
     }
 
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
-        self.entry(self.find(name).with_context(|| format!("{name} is not in the archive"))?)
+        self.entry(self.place(name)?)
+    }
+
+    fn place(&self, name: &str) -> Result<usize> {
+        self.find(name).ok_or_else(|| damaged(format!("{name} is not in the archive")))
+    }
+
+    pub fn read_text(&self, name: &str) -> Result<String> {
+        self.text(self.place(name)?)
+    }
+
+    /// A text to take apart, which takes much more memory than the text.
+    pub fn text(&self, i: usize) -> Result<String> {
+        let e = &self.entries[i];
+        if e.size > MOST_TEXT {
+            return Err(damaged(format!("{} is too large", e.name)));
+        }
+        if e.size > LARGE {
+            self.turn.get_or_init(|| TURN.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+        Ok(text::decode(&self.entry(i)?, None))
     }
 
     pub fn entry(&self, i: usize) -> Result<Vec<u8>> {
         let e = &self.entries[i];
-        if e.size > 256 << 20 {
-            bail!("{} is too large", e.name);
+        if e.size > MOST || e.packed > MOST {
+            return Err(damaged(format!("{} is too large", e.name)));
         }
-        let data = self.packed(e)?;
+        let mut data = vec![0; e.packed as usize];
+        self.file.read_exact_at(&mut data, self.start(e)?)?;
         let out = match e.method {
             0 => Some(data),
             8 => inflate::decompress_to_vec_with_limit(&data, e.size as usize).ok(),
-            _ => bail!("the archive uses an unknown compression"),
+            _ => None,
         };
         let whole = |o: &Vec<u8>| o.len() as u64 == e.size && crc32(o) == e.crc;
-        out.filter(whole).with_context(|| format!("{} is damaged", e.name))
+        out.filter(whole).ok_or_else(|| damaged(format!("{} is damaged", e.name)))
     }
 
-    fn packed(&self, e: &Entry) -> Result<Vec<u8>> {
-        if e.packed > 256 << 20 || e.locked {
-            bail!("cannot read {}", e.name);
-        }
+    /// Where the packed bytes of an entry start.
+    fn start(&self, e: &Entry) -> Result<u64> {
         let mut head = [0; 30];
-        self.file.read_exact_at(&mut head, e.at)?;
-        if !head.starts_with(b"PK\x03\x04") {
-            bail!("the archive is damaged");
+        let read = self.file.read_exact_at(&mut head, e.at);
+        if e.locked || read.is_err() || !head.starts_with(b"PK\x03\x04") {
+            return Err(damaged(format!("cannot read {}", e.name)));
         }
-        let skip = 30 + int(&head, 26, 2).unwrap_or(0) + int(&head, 28, 2).unwrap_or(0);
-        let mut data = vec![0; e.packed as usize];
-        self.file.read_exact_at(&mut data, e.at + skip)?;
-        Ok(data)
+        Ok(e.at + 30 + int(&head, 26, 2).unwrap_or(0) + int(&head, 28, 2).unwrap_or(0))
     }
 }
 
@@ -186,19 +223,33 @@ impl<W: Write> Writer<W> {
     pub fn add(&mut self, name: &str, data: &[u8], pack: bool) -> io::Result<()> {
         let (crc, size) = (crc32(data), data.len() as u64);
         match pack {
-            true => self.put(name, &deflate::compress_to_vec(data, 6), size, crc, 8),
-            false => self.put(name, data, size, crc, 0),
+            true => {
+                let packed = deflate::compress_to_vec(data, 6);
+                self.put(name, &packed[..], packed.len() as u64, size, crc, 8)
+            }
+            false => self.put(name, data, size, size, crc, 0),
         }
     }
 
     /// Copies an entry without unpacking it.
     pub fn copy(&mut self, zip: &Zip, i: usize) -> Result<()> {
         let e = &zip.entries[i];
-        Ok(self.put(&e.name, &zip.packed(e)?, e.size, e.crc, e.method)?)
+        let mut from = &zip.file;
+        from.seek(SeekFrom::Start(zip.start(e)?))?;
+        Ok(self.put(&e.name, from, e.packed, e.size, e.crc, e.method)?)
     }
 
-    fn put(&mut self, name: &str, data: &[u8], size: u64, crc: u32, method: u16) -> io::Result<()> {
-        if self.at + data.len() as u64 > u32::MAX as u64 || size > u32::MAX as u64 {
+    /// `packed` bytes of `data` as an entry.
+    fn put(
+        &mut self,
+        name: &str,
+        data: impl Read,
+        packed: u64,
+        size: u64,
+        crc: u32,
+        method: u16,
+    ) -> io::Result<()> {
+        if self.at + packed > u32::MAX as u64 || size > u32::MAX as u64 {
             return Err(io::Error::other("the archive would be too large"));
         }
         // Names are UTF-8 (bit 11); the date is 1 January 1980.
@@ -206,7 +257,7 @@ impl<W: Write> Writer<W> {
         common.extend(method.to_le_bytes());
         common.extend([0, 0, 0x21, 0]);
         common.extend(crc.to_le_bytes());
-        common.extend((data.len() as u32).to_le_bytes());
+        common.extend((packed as u32).to_le_bytes());
         common.extend((size as u32).to_le_bytes());
         common.extend((name.len() as u16).to_le_bytes());
         common.extend([0, 0]);
@@ -218,8 +269,10 @@ impl<W: Write> Writer<W> {
         self.count = self.count.checked_add(1).ok_or(io::Error::other("the archive has too many files"))?;
         let head = [b"PK\x03\x04", &common[..], name.as_bytes()].concat();
         self.to.write_all(&head)?;
-        self.to.write_all(data)?;
-        self.at += (head.len() + data.len()) as u64;
+        if io::copy(&mut data.take(packed), &mut self.to)? != packed {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.at += head.len() as u64 + packed;
         Ok(())
     }
 
@@ -257,5 +310,13 @@ mod tests {
         assert_eq!(second.read("a/ü.txt").unwrap(), [b'x'; 5000]);
         assert_eq!(second.read("new").unwrap(), b"");
         assert!(second.read("mimetype").is_err());
+        assert_eq!(second.read_text("a/ü.txt").unwrap(), "x".repeat(5000));
+
+        // A small archive with a large text.
+        let mut w = Writer::new(crate::http::temporary(&dir).unwrap());
+        w.add("page", &vec![b' '; MOST_TEXT as usize + 1], true).unwrap();
+        let bomb = Zip::of(w.finish().unwrap()).unwrap();
+        let why = bomb.read_text("page").unwrap_err();
+        assert_eq!(why.downcast_ref::<Status>().map(|s| s.0), Some(422));
     }
 }

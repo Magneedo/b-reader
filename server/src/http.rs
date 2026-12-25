@@ -54,6 +54,7 @@ pub fn reason(status: u16) -> &'static str {
         409 => "Conflict",
         410 => "Gone",
         413 => "Content Too Large",
+        422 => "Unprocessable Content",
         416 => "Range Not Satisfiable",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
@@ -302,8 +303,9 @@ impl<'c> Req<'c> {
                     form.files.push(Upload { field, name, mime, size, file });
                 }
             } else {
-                let mut value = vec![];
-                from.part(&mut value)?;
+                let mut value = Short(vec![]);
+                from.part(&mut value).map_err(|_| Status(413))?;
+                let value = value.0;
                 let value = String::from_utf8_lossy(&value).into_owned();
                 form.fields.push((field, value));
             }
@@ -347,6 +349,22 @@ impl Read for Body<'_> {
             }
         }
         Ok(n)
+    }
+}
+
+/// A form's field. Only files may be long, because only they go to the disk.
+struct Short(Vec<u8>);
+
+impl Write for Short {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if self.0.len() + b.len() > 8 << 20 {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.write(b)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
