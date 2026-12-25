@@ -10,7 +10,7 @@ One program of about 9 MB that starts in a blink and draws its own window. It is
 
 - **Feeds** come from your [FreshRSS](https://freshrss.org) server. Articles are kept for reading offline, and what you read, star or rename there shows up everywhere else.
 - **Books** come from an OPDS catalog, such as [Calibre-Web](https://github.com/janeczku/calibre-web), or from files on your device.
-- **Highlights, notes, bookmarks and positions** stay on the device. On Linux they can be written out as Markdown.
+- **Highlights, notes, bookmarks and positions** stay on the device, or follow you to your other ones through a [B-Reader Server](#server). On Linux they can be written out as Markdown.
 
 It reads EPUB, MOBI and AZW3 without DRM, FB2, HTML, Markdown, plain text, PDF and XPS. Comics can be CBZ, CBR, CB7, CBT or folders of pictures. Fixed-layout EPUBs keep their page layout, except for tables, turned text, letter spacing, line drawings, list bullets and WOFF fonts. Books with DRM, KFX and DjVu are unsupported.
 
@@ -50,7 +50,7 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 
 ## Server
 
-`server/` has a server of your own for the same books and feeds: one program with a web reader, OPDS, Kobo sync and the interfaces of FreshRSS. It takes over the data of Calibre-Web and FreshRSS, or starts empty. See [its README](server/README.md). The apps do not need it, and work without any server.
+`server/` has a server of your own for the same books and feeds: one program with a web reader, OPDS, Kobo sync and the interfaces of FreshRSS. It takes over the data of Calibre-Web and FreshRSS, or starts empty. See [its README](server/README.md). Sign in to it in Settings, and feeds, books, places, highlights and favorites are the same on every device. The apps do not need it, and work without any server.
 
 ## Layout
 
