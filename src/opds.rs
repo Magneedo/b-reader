@@ -17,6 +17,9 @@ use crate::net::{self, Request};
 
 /// Catalog feeds fetched per sync at most.
 const MAX_FEEDS: usize = 400;
+/// brenReader Server's link to a list of every book. Only that link says that
+/// going on is safe while books come and go; any other catalog is walked.
+const ALL: &str = "urn:brenreader:books-by-id";
 
 /// Formats in the order we prefer to download them, by media type.
 const FORMATS: &[(&str, &str)] = &[
@@ -106,8 +109,11 @@ struct Entry {
     files: Vec<(String, String)>,
 }
 
-/// One catalog feed: its books and the feeds it leads to.
-fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
+/// One catalog feed: its books, the feeds it leads to, and the list of every
+/// book if the server has one.
+type Page = (Vec<Entry>, Vec<String>, Option<String>);
+
+fn parse(base: &str, text: &str) -> Result<Page> {
     let doc = &dom::complete_xml(text).context("incomplete catalog page")?;
     let root = doc.child(0, "feed").context("not an OPDS catalog")?;
     let named = |top: u32, name: &'static str| {
@@ -115,7 +121,7 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
         children.filter(move |&n| doc.name(n) == name)
     };
     let is_feed = |kind: &str| kind.contains("atom+xml") && !kind.contains("type=entry");
-    let (mut entries, mut feeds) = (vec![], vec![]);
+    let (mut entries, mut feeds, mut all) = (vec![], vec![], None);
     for link in named(root, "link") {
         if doc.attr(link, "rel") == Some("next") {
             let next = doc
@@ -124,6 +130,8 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
                 .and_then(|h| address::join(base, h))
                 .context("invalid next catalog page")?;
             feeds.push(next);
+        } else if doc.attr(link, "rel") == Some(ALL) {
+            all = doc.attr(link, "href").and_then(|h| address::join(base, h));
         }
     }
     for entry in named(root, "entry") {
@@ -184,7 +192,7 @@ fn parse(base: &str, text: &str) -> Result<(Vec<Entry>, Vec<String>)> {
             files,
         });
     }
-    Ok((entries, feeds))
+    Ok((entries, feeds, all))
 }
 
 /// A node's text, with a space where elements meet.
@@ -194,11 +202,51 @@ fn spaced(doc: &Dom, top: u32) -> String {
     texts.join(" ")
 }
 
+/// Reads the list of every book, or else follows all feeds from the root.
+/// Returns the books, and whether feeds were left out.
+fn walk(
+    root: String,
+    mut page: Page,
+    read: impl Fn(&str) -> Result<Page>,
+) -> Result<(HashMap<String, Entry>, bool)> {
+    let all = page.2.take();
+    if let Some(all) = &all {
+        page = read(all)?;
+    }
+    let whole = all.is_some();
+    let mut seen_feeds = HashSet::from([all.unwrap_or(root)]);
+    let mut queue = VecDeque::new();
+    let mut books = HashMap::new();
+    let mut partial = false;
+    loop {
+        let (entries, feeds, _) = page;
+        for entry in entries {
+            books.entry(entry.id.clone()).or_insert(entry);
+        }
+        for feed in feeds {
+            if seen_feeds.contains(&feed) {
+                // Every part goes on after the last one, or the end is missing.
+                if whole {
+                    bail!("the list of books leads back to itself");
+                }
+            } else if seen_feeds.len() < MAX_FEEDS {
+                seen_feeds.insert(feed.clone());
+                queue.push_back(feed);
+            } else {
+                partial = true;
+            }
+        }
+        let Some(url) = queue.pop_front() else { break };
+        page = read(&url)?;
+    }
+    Ok((books, partial))
+}
+
 /// One catalog sync at a time: each prunes the books its own walk missed.
 static SYNC: Mutex<()> = Mutex::new(());
 
-/// Walks the catalog from its root and mirrors every book into the table.
-/// Returns the number of books.
+/// Mirrors every book of the catalog into the table. Returns their number; if
+/// some did not come, those that did are kept, none is removed, and it fails.
 pub fn sync() -> Result<usize> {
     save_and_sync(&[])
 }
@@ -233,28 +281,7 @@ pub fn save_and_sync(settings: &[(&str, String)]) -> Result<usize> {
             (guess, page)
         }
     };
-    let mut seen_feeds = HashSet::from([root]);
-    let mut queue = VecDeque::new();
-    let mut books: HashMap<String, Entry> = HashMap::new();
-    let mut partial = false;
-    let mut page = first;
-    loop {
-        let (entries, feeds) = page;
-        for entry in entries {
-            books.entry(entry.id.clone()).or_insert(entry);
-        }
-        for feed in feeds {
-            if seen_feeds.len() < MAX_FEEDS {
-                if seen_feeds.insert(feed.clone()) {
-                    queue.push_back(feed);
-                }
-            } else if !seen_feeds.contains(&feed) {
-                partial = true;
-            }
-        }
-        let Some(url) = queue.pop_front() else { break };
-        page = read(&url)?;
-    }
+    let (books, partial) = walk(root, first, read)?;
     let entries: Vec<_> = books.values().collect();
     for batch in entries.chunks(200) {
         let mut db = db();
@@ -337,6 +364,9 @@ pub fn save_and_sync(settings: &[(&str, String)]) -> Result<usize> {
         for id in removed {
             let _ = std::fs::remove_file(crate::library::cover_path(id)?);
         }
+    }
+    if partial {
+        bail!("the catalog is too large, only {} books came", books.len());
     }
     Ok(books.len())
 }
@@ -487,6 +517,93 @@ mod tests {
         assert!(parse(url, "<atom:feed></atom:feed>").is_ok());
     }
 
+    /// Walks made-up feeds (address, links, books). Returns the ids that came,
+    /// whether feeds were left out, and what was read.
+    fn walked(feeds: &[(&str, &str, &[&str])]) -> (Result<(Vec<String>, bool)>, Vec<String>) {
+        let read = std::cell::RefCell::new(vec![]);
+        let page = |url: &str| {
+            read.borrow_mut().push(url.to_string());
+            let feed = feeds.iter().find(|f| url == format!("http://x{}", f.0));
+            let (_, links, books) = feed.context("no such feed")?;
+            let books: String = books
+                .iter()
+                .map(|b| {
+                    let file = "http://opds-spec.org/acquisition";
+                    format!("<entry><id>{b}</id><link rel=\"{file}\" href=\"/{b}\"/></entry>")
+                })
+                .collect();
+            parse(url, &format!("<feed>{links}{books}</feed>"))
+        };
+        let root = "http://x/opds".to_string();
+        let result = page(&root).and_then(|first| walk(root, first, page));
+        let result = result.map(|(books, partial)| {
+            let mut ids: Vec<_> = books.into_keys().collect();
+            ids.sort();
+            (ids, partial)
+        });
+        (result, read.into_inner())
+    }
+
+    const ROOT: &str = r#"<link rel="urn:brenreader:books-by-id" href="/all"/>
+        <entry><link href="/new" type="application/atom+xml"/></entry>"#;
+
+    #[test]
+    fn list_of_all_books_replaces_the_walk() {
+        let (result, read) = walked(&[
+            ("/opds", ROOT, &[]),
+            (
+                "/all",
+                r#"<link rel="next" href="/all?after=2"/>"#,
+                &["a", "b"],
+            ),
+            ("/all?after=2", "", &["c"]),
+        ]);
+        assert_eq!(
+            result.unwrap(),
+            (["a", "b", "c"].map(String::from).to_vec(), false)
+        );
+        assert_eq!(
+            read,
+            ["http://x/opds", "http://x/all", "http://x/all?after=2"]
+        );
+    }
+
+    #[test]
+    fn broken_list_of_all_books_is_an_error() {
+        // A part is missing, and a list that never ends.
+        let next = r#"<link rel="next" href="/all?after=2"/>"#;
+        let (result, _) = walked(&[("/opds", ROOT, &[]), ("/all", next, &["a"])]);
+        assert!(result.is_err());
+        let again = r#"<link rel="next" href="/all"/>"#;
+        let (result, _) = walked(&[("/opds", ROOT, &[]), ("/all", again, &["a"])]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn other_catalogs_are_walked() {
+        // The standard's own link promises no order that is safe to page by.
+        let root = r#"<link rel="http://opds-spec.org/crawlable" href="/all"/>
+            <entry><link href="/new" type="application/atom+xml"/></entry>"#;
+        let back = r#"<link rel="next" href="/new"/>"#;
+        let (result, read) = walked(&[("/opds", root, &["a"]), ("/new", back, &["a", "b"])]);
+        assert_eq!(
+            result.unwrap(),
+            (["a", "b"].map(String::from).to_vec(), false)
+        );
+        assert_eq!(read, ["http://x/opds", "http://x/new"]);
+
+        let links: String = (0..MAX_FEEDS)
+            .map(|i| format!(r#"<entry><link href="/{i}" type="application/atom+xml"/></entry>"#))
+            .collect();
+        let feeds: Vec<_> = (0..MAX_FEEDS).map(|i| format!("/{i}")).collect();
+        let mut feeds: Vec<(&str, &str, &[&str])> =
+            feeds.iter().map(|f| (&**f, "", &["a"][..])).collect();
+        feeds.push(("/opds", &links, &[]));
+        let (result, read) = walked(&feeds);
+        assert_eq!(result.unwrap(), (vec!["a".to_string()], true));
+        assert_eq!(read.len(), MAX_FEEDS);
+    }
+
     #[test]
     fn parses_a_catalog() {
         let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -502,7 +619,8 @@ mod tests {
     <link rel="http://opds-spec.org/acquisition" href="/opds/download/24/kepub/" title="KEPUB" type="application/epub+zip"/>
     <link rel="http://opds-spec.org/acquisition" href="/opds/download/24/epub/" title="EPUB" type="application/epub+zip"/>
   </entry></feed>"#;
-        let (entries, feeds) = parse("https://books.example/opds", feed).unwrap();
+        let (entries, feeds, all) = parse("https://books.example/opds", feed).unwrap();
+        assert_eq!(all, None);
         assert_eq!(
             feeds,
             [

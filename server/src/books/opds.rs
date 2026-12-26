@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use rusqlite::Connection;
 use serde_json::json;
 
 use super::files::{Client, Which, mime};
@@ -22,6 +23,11 @@ const FEED: &str = "application/atom+xml;profile=opds-catalog";
 const ID: &str = "urn:uuid:2853dacf-ed79-42f5-8e8a-a7bb3d1ae6a2";
 /// The most books in one answer to a search.
 const FOUND: i64 = 500;
+/// The most books in one part of the list of all.
+const PART: i64 = 500;
+/// The first page's link to that list, for the app: each part goes on after the
+/// last book, so none is skipped when others come or go meanwhile.
+const WHOLE: &str = "urn:brenreader:books-by-id";
 
 /// The lists of the first page: who sees them, address, title, words.
 const ROOMS: [(i64, &str, &str, &str); 14] = [
@@ -143,8 +149,14 @@ impl Books {
             "00" => books(&ALL, order),
             x => books(&What { filter: STARTS, args: &[(":x", &x)], ..ALL }, order),
         };
+        let mut last = None;
         let (body, total) = match path {
             [] => (rooms(&me), 0),
+            ["all"] => {
+                let page = part(&db, &me, req.arg("after").map_or(Ok(0), |a| number(&a))?)?;
+                last = page.last().filter(|_| page.len() as i64 == PART).map(|b| b.id);
+                (entries(&page)?, 0)
+            }
             ["books"] => {
                 let sql = format!(
                     "SELECT DISTINCT upper(substr(b.sort, 1, 1)) FROM books b WHERE {} ORDER BY 1",
@@ -259,8 +271,13 @@ impl Books {
         let here = if path.is_empty() { "/opds" } else { &req.raw };
         link("self", &if req.query.is_empty() { here.into() } else { format!("{here}?{}", req.query) }, "");
         link("start", "/opds", "");
-        if !path.is_empty() {
+        if path.is_empty() {
+            link(WHOLE, "/opds/all", "");
+        } else {
             link("up", "/opds", "");
+        }
+        if let Some(id) = last {
+            link("next", &format!("/opds/all?after={id}"), "");
         }
         let mut args = String::new();
         for (name, value) in req.args().iter().filter(|a| a.0 != "offset") {
@@ -281,6 +298,11 @@ impl Books {
         out += "</feed>\n";
         Ok(answer(out))
     }
+}
+
+/// All books by number, those after `after`.
+fn part(db: &Connection, me: &Me, after: i64) -> Result<Vec<Book>> {
+    list(db, me, &What { filter: "b.id > :x", args: &[(":x", &after)], ..ALL }, "b.id", PART, 0, true)
 }
 
 /// The condition for titles that begin with `:x`.
@@ -402,5 +424,41 @@ mod tests {
         let crate::http::Out::Bytes(b) = answer("a\u{b}b\n\u{ffff}ü".into()).body else { panic!() };
         assert_eq!(b, "ab\nü".as_bytes());
         assert_eq!(iso(0), "1970-01-01T00:00:00+00:00");
+    }
+
+    #[test]
+    fn parts_skip_no_book_while_others_change() {
+        let at = std::env::temp_dir().join(format!("brenreader-{}", util::token(8)));
+        std::fs::create_dir(&at).unwrap();
+        let own = at.join("server.db");
+        crate::sync::Sync::load(&own).unwrap();
+        let books = Books::load(&at.join("library"), &at.join("books"), &at.join("cache"), &own).unwrap();
+        let id = books.newcomer("reader", "", "Password-1", false).unwrap().unwrap();
+        let db = books.db().unwrap();
+        let me = Me::new(people::user(&db, id).unwrap().unwrap(), books.settings());
+        let run = |sql: &str| {
+            db.execute_batch(sql).unwrap();
+            db.commit().unwrap();
+        };
+        let ids = |after: i64| -> Vec<i64> { part(&db, &me, after).unwrap().iter().map(|b| b.id).collect() };
+        run(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION SELECT i + 1 FROM n WHERE i < {})
+             INSERT INTO books (id, title) SELECT i, 'Book ' || i FROM n",
+            PART * 2
+        ));
+        assert_eq!(ids(0), (1..=PART).collect::<Vec<_>>());
+        // Some already read go, others get a new title, and one comes.
+        run("DELETE FROM books WHERE id < 6; UPDATE books SET title = 'A' WHERE id > 900");
+        run("INSERT INTO books (title) VALUES ('Another')");
+        assert_eq!(ids(PART), (PART + 1..=PART * 2).collect::<Vec<_>>());
+        assert_eq!(ids(PART * 2), [PART * 2 + 1]);
+        // The last one read may be gone, too.
+        run("DELETE FROM books WHERE id = 500");
+        assert_eq!(ids(PART)[0], PART + 1);
+        // Hidden books are not for this reader.
+        run(&format!("INSERT INTO archived_book (user_id, book_id, is_archived) VALUES ({id}, 501, 1)"));
+        assert_eq!(ids(PART)[0], PART + 2);
+        drop(db);
+        std::fs::remove_dir_all(at).unwrap();
     }
 }

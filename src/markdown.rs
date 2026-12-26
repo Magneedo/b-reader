@@ -327,6 +327,8 @@ struct Markdown {
     /// Footnotes and their numbers, which are given as they come up.
     notes: HashMap<String, usize>,
     numbered: usize,
+    /// How many quotes, lists and notes are around the current lines.
+    depth: usize,
     out: String,
 }
 
@@ -380,6 +382,18 @@ impl Markdown {
 
     /// `tight` paragraphs, as in a short list, are not set apart.
     fn blocks(&mut self, lines: &[String], tight: bool) {
+        // Deeper than any reader shows: only the words count from here on.
+        if self.depth >= 128 {
+            let words = lines.iter().map(|l| l.trim_start_matches(['>', ' ']));
+            let words = self.inline(&words.collect::<Vec<_>>().join("\n"));
+            return self.out.push_str(&words);
+        }
+        self.depth += 1;
+        self.all_blocks(lines, tight);
+        self.depth -= 1;
+    }
+
+    fn all_blocks(&mut self, lines: &[String], tight: bool) {
         let mut i = 0;
         while i < lines.len() {
             let line = &lines[i];
@@ -1154,6 +1168,17 @@ mod tests {
                 text.push_str(marks[(seed >> 16) as usize % marks.len()]);
             }
             html(&text);
+        }
+    }
+
+    #[test]
+    fn deep_nesting_keeps_the_words() {
+        for mark in [">", "> ", "- ", "1. ", "> - "] {
+            let text = format!("before\n\n{}[word](to)\n\nafter", mark.repeat(5000));
+            let html = html(&text);
+            assert!(html.starts_with("<p>before</p>"), "{mark}");
+            assert!(html.contains("<a href=\"to\">word</a>"), "{mark}");
+            assert!(html.trim_end().ends_with("<p>after</p>"), "{mark}");
         }
     }
 }
