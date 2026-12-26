@@ -1,7 +1,8 @@
 //! What a reader's devices know about books and articles: places, marks,
-//! favourites, what is finished and what was opened. `docs/sync.md` describes
-//! how apps talk to it. Read and starred articles are not here: they belong to
-//! the feeds and travel through the Google Reader interface.
+//! favourites, what is finished and what was opened, and how the apps are set.
+//! `docs/sync.md` describes how apps talk to it. Read and starred articles are
+//! not here: they belong to the feeds and travel through the Google Reader
+//! interface.
 
 use std::fs::File;
 use std::os::unix::fs::OpenOptionsExt;
@@ -40,12 +41,13 @@ pub struct Sync {
     db: Mutex<Connection>,
 }
 
-/// One thing about one book or article. Null as a value means it is gone.
+/// One thing about one book or article, or a setting. Null as a value means it
+/// is gone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub doc: String,
     pub kind: String,
-    /// Which mark; "" for everything of which there is one.
+    /// Which mark or setting; "" for everything of which there is one.
     pub id: String,
     /// When, in ms.
     pub at: i64,
@@ -106,6 +108,7 @@ impl Change {
             Some(("article", id)) => {
                 (1..=19).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) && !id.starts_with('0')
             }
+            Some(("app", id)) => id == "settings" && self.kind == "setting",
             _ => false,
         };
         let part = |name: &str| self.value.get(name).is_none_or(share);
@@ -131,6 +134,15 @@ impl Change {
                     && self.id.bytes().all(id)
                     && (self.value.is_null() || place && known && text("text") && text("note"))
             }
+            "setting" => {
+                let name =
+                    (1..=200).contains(&self.id.len()) && self.id.bytes().all(|b| b.is_ascii_graphic());
+                return doc
+                    && self.doc.starts_with("app:")
+                    && name
+                    && self.at >= 0
+                    && (self.value.is_null() || self.value.is_string());
+            }
             "favorite" | "finished" | "opened" => self.id.is_empty() && self.value == json!(true),
             "send" => {
                 let device = self.id.len() == 16 && hex(&self.id);
@@ -154,6 +166,9 @@ fn whole(value: &Value) -> Option<i64> {
 fn share(value: &Value) -> bool {
     value.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n))
 }
+
+/// What settings are changes of.
+const SETTINGS: &str = "app:settings";
 
 impl Sync {
     /// Its table lives in the server's own database.
@@ -262,6 +277,22 @@ impl Sync {
         Ok(Change { at: new.at.max(old.map_or(0, |at| at + 1)), ..new })
     }
 
+    /// A setting that goes with the account on all its devices.
+    pub fn setting(&self, me: &Me, id: &str) -> Result<Option<String>> {
+        let sql = "SELECT value FROM sync WHERE me=? AND doc=? AND kind='setting' AND id=?";
+        let value: Option<Option<String>> = self
+            .db()
+            .prepare_cached(sql)?
+            .query_row(params![me.id, SETTINGS, id], |r| r.get(0))
+            .optional()?;
+        Ok(value.flatten().and_then(|v| serde_json::from_str(&v).ok()))
+    }
+
+    /// Such a setting with a new value.
+    pub fn reset(&self, me: &Me, id: &str, value: &str) -> Result<Change> {
+        self.change(me, SETTINGS, "setting", id, json!(value))
+    }
+
     /// Everything of one kind, the newest first.
     pub fn kind(&self, me: &Me, kind: &str) -> Result<Vec<Change>> {
         let sql = format!(
@@ -305,7 +336,7 @@ impl Sync {
         if takes && let Some(device) = accounts.takes(req)? {
             out["device"] = device.into();
         }
-        crate::server().books.told(&me, &taken)?;
+        crate::server().told(&me, &taken)?;
         Ok(Res::json(&out))
     }
 
@@ -322,7 +353,7 @@ impl Sync {
         // A clock that is wrong is wrong by the same minutes for all it says.
         let now = (time::micros() / 1000) as i64;
         let off = asked.get("clock").and_then(whole).map_or(0, |clock| now.saturating_sub(clock));
-        let off = if off.abs() > SKEW { (off as f64 / 60_000.0).round() as i64 * 60_000 } else { 0 };
+        let off = if off.abs() > SKEW { (off as f64 / 1000.0).round() as i64 * 1000 } else { 0 };
         let (mut changes, mut places, mut refused) = (vec![], vec![], vec![]);
         for (i, one) in list.iter().enumerate() {
             match Change::read(one) {
@@ -489,11 +520,17 @@ mod tests {
                 assert_eq!(now.value["c"], c);
                 assert!(now.at <= last + 1000);
             }
+            // One that is ahead, by no whole minutes, answers within seconds.
+            let seen = sync.of(&who, BOOK).unwrap()[0].at;
+            let ahead = (seen + 1).max((time::micros() / 1000) as i64) + 3_036_000;
+            let next = json!({ "clock": ahead, "changes": [at(ahead, "place", "", place(9))] });
+            sync.answer(&who, &next).unwrap();
+            assert_eq!(sync.of(&who, BOOK).unwrap()[0].value["c"], 9);
             // Who comes too late hears what counts, though it is no news.
             let since = sync.answer(&who, &json!({ "since": 0 })).unwrap().0["now"].clone();
             let late = json!({ "since": since, "changes": [at(now - day, "place", "", place(4))] });
             let late = sync.answer(&who, &late).unwrap().0;
-            assert_eq!(late["changes"][0]["value"]["c"], 8);
+            assert_eq!(late["changes"][0]["value"]["c"], 9);
         });
     }
 
@@ -542,6 +579,26 @@ mod tests {
     }
 
     #[test]
+    fn settings_travel() {
+        with(|sync| {
+            let who = me(1);
+            let set = |at: i64, value: Value| {
+                let id = "fulltext:feed/12";
+                let one =
+                    json!({ "doc": "app:settings", "kind": "setting", "id": id, "at": at, "value": value });
+                sync.answer(&who, &json!({ "changes": [one] })).unwrap().0
+            };
+            assert!(set(1, json!("0")).get("refused").is_none());
+            // Two that nobody knows the time of: the same one wins everywhere.
+            set(1, json!("1"));
+            let out = set(1, json!("0"));
+            assert_eq!(out["changes"][0]["value"], json!("1"));
+            set(2, Value::Null);
+            assert_eq!(all(sync, &who)[0]["value"], Value::Null);
+        });
+    }
+
+    #[test]
     fn limits() {
         with(|sync| {
             let who = me(1);
@@ -564,6 +621,13 @@ mod tests {
                 json!({ "doc": "book:../../x", "kind": "favorite", "at": 1, "value": true }),
                 json!({ "doc": "article:007", "kind": "favorite", "at": 1, "value": true }),
                 json!({ "doc": BOOK, "kind": "favorite", "at": 1 }),
+                at(1, "setting", "menu", json!("[]")),
+                json!({ "doc": "app:settings", "kind": "favorite", "at": 1, "value": true }),
+                json!({ "doc": "app:settings", "kind": "favorite", "at": 1, "value": null }),
+                json!({ "doc": "app:other", "kind": "setting", "id": "menu", "at": 1, "value": "[]" }),
+                json!({ "doc": "app:settings", "kind": "setting", "id": "", "at": 1, "value": "[]" }),
+                json!({ "doc": "app:settings", "kind": "setting", "id": "a b", "at": 1, "value": "[]" }),
+                json!({ "doc": "app:settings", "kind": "setting", "id": "menu", "at": 1, "value": ["library"] }),
             ];
             let mut sent = wrong.to_vec();
             sent.push(at(1, "finished", "", json!(true)));

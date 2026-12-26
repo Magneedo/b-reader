@@ -340,6 +340,7 @@ fn entries(books: &[Book]) -> Result<String> {
             add!(out, "<publisher><name>{}</name></publisher>\n", esc(&p.name));
         }
         add!(out, "<published>{}</published>\n", iso(b.published));
+        add!(out, "<dcterms:available>{}</dcterms:available>\n", iso(b.added));
         for l in &b.languages {
             add!(out, "<dcterms:language>{}</dcterms:language>\n", esc(l));
         }

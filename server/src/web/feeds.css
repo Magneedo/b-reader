@@ -19,13 +19,9 @@
 .mark { width: 16px; height: 16px; flex: none; border-radius: 3px; object-fit: contain; }
 
 .list { min-width: 0; }
-.top { position: sticky; z-index: 5; top: 0; flex-wrap: nowrap; height: 56px; padding: 8px 12px 8px 14px; background: var(--back); }
-.top h1 { font-size: 16px; font-weight: 700; }
 .top h1 a { display: inline-flex; align-items: center; max-width: 100%; min-height: 36px; margin: 0 -8px; padding: 0 8px; border-radius: var(--box); text-decoration: none; }
 .top h1 a:hover { background: var(--over); }
 .top h1 .i { width: 20px; height: 20px; margin-left: 4px; }
-.top .segments { flex: none; }
-.find { padding: 0 12px 12px; border-bottom: 1px solid var(--line); }
 .note { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px 8px 14px; border-bottom: 1px solid var(--line); }
 
 .items { margin: 0; padding: 0; list-style: none; }
@@ -77,8 +73,4 @@ details.box[open] > summary { margin-bottom: 14px; }
 	.side:target { display: block; position: fixed; z-index: 20; inset: 0 auto 0 0; width: min(304px, 100vw - 56px); height: auto; background: var(--back); box-shadow: 0 0 0 100vmax #0000008a; }
 	.side .close { position: absolute; z-index: 1; right: 4px; top: 5px; }
 	.side li:first-child a { padding-right: 56px; }
-}
-@media (max-width: 479px) {
-	.top .segments > * { padding: 0 11px; }
-	.top { gap: 2px; }
 }

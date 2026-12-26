@@ -1,8 +1,9 @@
 # Sync
 
-How an app keeps places, bookmarks, highlights, favourites, finished books and
-the reading history the same on every device. Read and starred articles are not
-part of it: they travel through the Google Reader interface (`/api/greader.php`).
+How an app keeps places, bookmarks, highlights, favourites, finished books, the
+reading history and some of its settings the same on every device. Read and
+starred articles are not part of it: they travel through the Google Reader
+interface (`/api/greader.php`).
 
 All bodies are JSON. Every request but the first carries
 `Authorization: Bearer <token>`.
@@ -56,9 +57,9 @@ per account.
 
 | | |
 |---|---|
-| `doc` | `book:<uuid>` as in OPDS, `file:<sha256>` for a file that is only on a device, `article:<number>`, the Google Reader id in decimal |
-| `kind` | `place`, `mark`, `favorite`, `finished`, `opened`, `send` |
-| `id` | the mark, 1 to 64 of `A-Z a-z 0-9 - _`, chosen at random by the device that makes it; for `send` the `device`; `""` for the other kinds |
+| `doc` | `book:<uuid>` as in OPDS, `file:<sha256>` for a file that is only on a device, `article:<number>`, the Google Reader id in decimal, `app:settings` for settings |
+| `kind` | `place`, `mark`, `favorite`, `finished`, `opened`, `send`; for `app:settings` only `setting` |
+| `id` | the mark, 1 to 64 of `A-Z a-z 0-9 - _`, chosen at random by the device that makes it; for `send` the `device`; for `setting` its name, up to 200 visible ASCII letters; `""` for the other kinds |
 | `at` | when it happened, ms since 1970 |
 | `value` | see below; `null` takes it back, and that is remembered |
 
@@ -76,6 +77,11 @@ waiting to be sent.
 **`send`**: `true` asks the device `id` to load the book, only for `book:`. The
 device answers with `null` once it has it.
 
+**`setting`**: text. Ours are `menu` (the pages in their order, as JSON, hidden
+ones with a `-` in front), `library` (its `sort` and whether it shows `series`,
+as JSON) and `fulltext:<feed>` (`1` for a feed whose articles load their full
+text). An app takes only the names it knows.
+
 **`place`**
 
 | | |
@@ -86,9 +92,10 @@ device answers with `null` once it has it.
 | `all` | how far into the book, 0 to 1 |
 | `own`, `by` | the exact place in the words of the program `by` |
 
-PDF files and comics have `p` (the page, from 0) and `all` instead. To find a
-place: `own` when `by` is the same program, else look for `q` in chapter `c` near
-`f`, else `f`, else `all`.
+Of an article, `c` is 0, and there is no place at its start or once it was read
+to its end. PDF files and comics have `p` (the page, from 0) and `all` instead.
+To find a place: `own` when `by` is the same program, else look for `q` in
+chapter `c` near `f`, else `f`, else `all`.
 
 **`mark`**: a place, and
 

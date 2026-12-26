@@ -22,7 +22,7 @@
 	if (tiles.length) Object.assign(keys, { ArrowRight: go(1), ArrowLeft: go(-1), ArrowDown: row(1), ArrowUp: row(-1) });
 	const details = tile => tile?.parentNode.querySelector(".icon");
 	keys.x = () => details(document.activeElement)?.click();
-	keys.s = () => $(".bar a[href*='select=']")?.click();
+	keys.s = () => $(".top .segments a:not([aria-current])")?.click();
 	document.addEventListener("contextmenu", e => {
 		const more = details(e.target.closest(".books a:first-child"));
 		if (more && !e.shiftKey) e.preventDefault(), more.click();

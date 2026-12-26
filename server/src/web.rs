@@ -31,6 +31,107 @@ const PLACES: [(At, &str, &str, &str); 4] = [
     (At::Settings, "/settings", "settings", "Settings"),
 ];
 
+/// What the places are called in the setting "menu".
+const NAMES: [&str; 4] = ["feeds", "library", "search", "settings"];
+/// Always there: hidden places come back from it.
+const LAST: usize = 3;
+
+/// The places in the person's order, and whether each is in the menu. The apps
+/// keep it the same way: names in their order, hidden ones with a "-" in front.
+#[derive(Debug, PartialEq)]
+pub struct Menu(Vec<(usize, bool)>);
+
+impl Menu {
+    pub fn of(me: Option<&Me>) -> Result<Menu> {
+        let kept = match me {
+            Some(me) => server().sync.setting(me, "menu")?,
+            None => None,
+        };
+        Ok(Menu::read(&kept.unwrap_or_default()))
+    }
+
+    fn read(kept: &str) -> Menu {
+        let names: Vec<String> = serde_json::from_str(kept).unwrap_or_default();
+        let mut all: Vec<(usize, bool)> = vec![];
+        for name in &names {
+            let bare = name.strip_prefix('-');
+            let place = NAMES.iter().position(|n| *n == bare.unwrap_or(name.as_str()));
+            if let Some(place) = place.filter(|p| all.iter().all(|a| a.0 != *p)) {
+                all.push((place, bare.is_none() || place == LAST));
+            }
+        }
+        for place in 0..NAMES.len() {
+            if all.iter().all(|a| a.0 != place) {
+                all.push((place, true));
+            }
+        }
+        Menu(all)
+    }
+
+    fn write(&self) -> String {
+        let names =
+            self.0.iter().map(|(place, on)| format!("{}{}", if *on { "" } else { "-" }, NAMES[*place]));
+        serde_json::to_string(&names.collect::<Vec<_>>()).unwrap_or_default()
+    }
+
+    fn shown(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().filter(|p| p.1).map(|p| p.0)
+    }
+
+    /// Where the app starts.
+    pub fn start(&self) -> &'static str {
+        self.shown().next().map_or("/settings", |p| PLACES[p].1)
+    }
+
+    /// Changes it as one of the buttons below says; false for any other.
+    fn change(&mut self, name: &str, what: &str) -> bool {
+        let Some(i) = self.0.iter().position(|p| NAMES[p.0] == name) else { return false };
+        match what {
+            "up" if i > 0 => self.0.swap(i, i - 1),
+            "down" if i + 1 < self.0.len() => self.0.swap(i, i + 1),
+            "hide" if self.0[i].0 != LAST => self.0[i].1 = false,
+            "show" => self.0[i].1 = true,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Its rows in the settings.
+    pub fn rows(&self) -> String {
+        let mut out = String::from("<ul class=\"rows\">");
+        for (i, (place, on)) in self.0.iter().enumerate() {
+            let ((_, _, drawing, words), name) = (PLACES[*place], NAMES[*place]);
+            let button = |there: bool, what: &str, drawing: &str, does: &str| match there {
+                true => act(&format!("/settings/menu/{name}/{what}"), "icon", drawing, does, ""),
+                false => "<i class=\"gap\"></i>".into(),
+            };
+            let dim = if *on { "" } else { " class=\"dim\"" };
+            let last = self.0.len() - 1;
+            add!(
+                out,
+                "<li{dim}>{}<span class=\"grow\">{words}</span>{}{}{}</li>",
+                icon(drawing),
+                button(i > 0, "up", "keyboard-arrow-up", &format!("Move {words} up")),
+                button(i < last, "down", "keyboard-arrow-down", &format!("Move {words} down")),
+                match on {
+                    true => button(*place != LAST, "hide", "visibility", &format!("Hide {words}")),
+                    false => button(true, "show", "visibility-off", &format!("Show {words}")),
+                }
+            );
+        }
+        out + "</ul>"
+    }
+}
+
+/// "/settings/menu/NAME/up", "down", "hide" and "show".
+pub fn change_menu(me: &Me, name: &str, what: &str) -> Result<Res> {
+    let mut menu = Menu::of(Some(me))?;
+    if menu.change(name, what) {
+        server().set(me, "menu", &menu.write())?;
+    }
+    Ok(Res::redirect("/settings#menu"))
+}
+
 #[derive(Default)]
 struct Now {
     /// What the last page wanted said on this one.
@@ -91,7 +192,8 @@ pub fn page_with(me: Option<&Me>, at: At, title: &str, body: &str, class: &str, 
     let mut nav = String::new();
     if at != At::Alone {
         nav += "<a class=\"off skip\" href=\"#main\">Skip to the content</a><nav class=\"rail\" aria-label=\"Places\">";
-        for (place, to, icon_name, words) in PLACES {
+        let menu = Menu::of(me).unwrap_or_else(|_| Menu::read(""));
+        for (place, to, icon_name, words) in menu.shown().map(|p| PLACES[p]) {
             let (to, icon_name, words) = match place {
                 At::Settings if me.is_none() => ("/sign-in", "person", "Sign in"),
                 _ => (to, icon_name, words),
@@ -183,7 +285,16 @@ pub fn act(to: &str, class: &str, icon_name: &str, words: &str, ask: &str) -> St
 /// A form's field with its words above.
 pub fn field(name: &str, words: &str, value: &str, more: &str) -> String {
     let value = if value.is_empty() { String::new() } else { format!(" value=\"{}\"", esc(value)) };
-    format!("<label><span>{}</span><input name=\"{name}\"{value}{more}></label>", esc(words))
+    // The script that makes it work shows the button.
+    let show = match more.contains("\"password\"") {
+        true => format!(
+            "<button type=\"button\" class=\"icon show\" aria-label=\"Show the password\" title=\"Show the password\" hidden>{}{}</button>",
+            icon("visibility"),
+            icon("visibility-off")
+        ),
+        false => String::new(),
+    };
+    format!("<label><span>{}</span><input name=\"{name}\"{value}{more}>{show}</label>", esc(words))
 }
 
 pub fn check(name: &str, words: &str, on: bool) -> String {
@@ -220,6 +331,15 @@ pub fn menu(name: &str, words: &str, inside: &str) -> String {
     format!(
         "<details class=\"menu\"><summary class=\"icon\" role=\"button\" aria-label=\"{words}\" title=\"{words}\">{}</summary><div>{inside}</div></details>",
         icon(name)
+    )
+}
+
+/// The page's title, which opens a list below it.
+pub fn title_menu(words: &str, inside: &str) -> String {
+    format!(
+        "<details class=\"menu name\"><summary><h1 class=\"line\">{}</h1>{}</summary><div>{inside}</div></details>",
+        esc(words),
+        icon("expand-more")
     )
 }
 
@@ -400,6 +520,21 @@ pub const MANIFEST: &str = r##"{"name":"brenReader","short_name":"brenReader","s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menus_are_kept() {
+        assert_eq!(Menu::read("").shown().collect::<Vec<_>>(), [0, 1, 2, 3]);
+        let kept = r#"["library","-search","feeds","settings"]"#;
+        let mut menu = Menu::read(kept);
+        assert_eq!(menu.shown().collect::<Vec<_>>(), [1, 0, 3]);
+        assert_eq!((menu.write(), menu.start()), (kept.into(), "/library"));
+        assert!(menu.change("search", "show") && menu.change("search", "up") && menu.change("feeds", "down"));
+        assert!(!menu.change("settings", "hide") && !menu.change("search", "up") && !menu.change("x", "up"));
+        assert_eq!(menu.write(), r#"["search","library","settings","feeds"]"#);
+        // Settings stay, and what is new or missing comes last.
+        let odd = Menu::read(r#"["-settings","library","library","later"]"#);
+        assert_eq!(odd.shown().collect::<Vec<_>>(), [3, 1, 0, 2]);
+    }
 
     #[test]
     fn addresses_and_icons() {

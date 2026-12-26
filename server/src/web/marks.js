@@ -111,6 +111,18 @@ function Marks({ root, doc, all, now, color, more = {} }) {
 		return { ...place, text: range.toString().replace(/\s+/g, " ").trim().slice(0, 8000) };
 	};
 
+	/// Where a range starts, as every device finds it again.
+	const spot = range => {
+		const { text, nodes } = letters();
+		let from = 0, to = text.length;
+		while (from < to) {
+			const at = (from + to) >> 1;
+			if (range.comparePoint(nodes[2 * at], nodes[2 * at + 1]) < 0) from = at + 1;
+			else to = at;
+		}
+		return from < text.length ? { c: 0, ...more, f: from / text.length, q: text.slice(from, from + 64), by: "web" } : null;
+	};
+
 	/// Asks for a note.
 	const write = (value, done) => {
 		const box = make("textarea", "", { value: value.note || "", rows: 5 });
@@ -206,7 +218,7 @@ function Marks({ root, doc, all, now, color, more = {} }) {
 	};
 
 	paint();
-	return { highlight, bookmark, list, place, edit };
+	return { highlight, bookmark, list, place, spot, edit };
 }
 
 /// A bar for what is selected in `page`, with the app's buttons.

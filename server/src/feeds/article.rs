@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::ask::Web;
 use super::store::{self, Entry, Feed, Pick};
-use super::web::{Here, Way, ago, text};
+use super::web::{Here, Way, ago, loads_full, text};
 use super::{Args, pure};
 use crate::html::esc;
 use crate::http::{Req, Res, Status};
@@ -75,7 +75,15 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
         server().apply(me, &[Change::new(&format!("article:{id}"), "opened", "", json!(true))])?;
     }
 
-    let full = here.me.is_some() && args.get("full") == "1" && !link.is_empty();
+    // From the site when asked to, or always for this feed, unless its text
+    // came that way already.
+    let always = loads_full(here, &feed)?;
+    let whole = !e.attrs.get("full_content_delimiter").is_null();
+    let full = match args.get("full") {
+        "1" => here.me.is_some(),
+        "0" => false,
+        _ => always && !whole,
+    } && !link.is_empty();
     let mut trouble = "";
     let mut body = pure::shown(&e.content, &link) + &attached(&e);
     if full {
@@ -123,7 +131,7 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
         };
         if !link.is_empty() {
             let (drawing, on, to) = match full {
-                true => ("article", " on", own(&[])),
+                true => ("article", " on", own(&[("full", "0")])),
                 false => ("article-outlined", "", own(&[("full", "1")])),
             };
             let words = "Full text from the site";
@@ -155,7 +163,14 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
                 icon(drawing)
             );
         }
-        out += &menu("text-format", "Reading settings", &look.form(&own(&[]), false));
+        let kept = format!(
+            "<form method=\"post\" class=\"always\" action=\"{}&amp;feed={}\">\
+             <button aria-pressed=\"{always}\"><span>Always load the full text<small>For feeds that only send a summary.</small>\
+             </span><i></i></button></form>",
+            esc(&mark(if always { "short" } else { "full" }, &own(&[]))),
+            feed.id
+        );
+        out += &menu("text-format", "Reading settings", &(look.form(&own(&[]), false) + &kept));
         let mut more = String::new();
         for l in &labels {
             let on = !e.labels.get(&l.id.to_string()).is_null();
@@ -189,12 +204,14 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
     let marks = match here.me {
         Some(me) => {
             let all = server().sync.of(me, &format!("article:{id}"))?;
+            let place = all.iter().find(|c| c.kind == "place").map(Change::json);
             let all: Vec<Value> = all.iter().filter(|c| c.kind == "mark").map(Change::json).collect();
             format!(
-                " data-doc=\"article:{id}\" data-now=\"{}\" data-color=\"{}\" data-marks=\"{}\"",
+                " data-doc=\"article:{id}\" data-now=\"{}\" data-color=\"{}\" data-marks=\"{}\" data-place=\"{}\"",
                 server().sync.now(me)?,
                 look.color,
-                esc(&Value::from(all).to_string())
+                esc(&Value::from(all).to_string()),
+                esc(&json!(place).to_string())
             )
         }
         None => String::new(),
