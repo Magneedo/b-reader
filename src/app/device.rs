@@ -58,6 +58,15 @@ pub enum Ask {
     Scan,
     /// Name and password.
     Join(String, String),
+    Leave(Leave),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Leave {
+    Off,
+    Restart,
+    /// Restarts with Kobo's own software, once.
+    Kobo,
 }
 
 #[derive(Default)]
@@ -367,6 +376,19 @@ impl App {
             self.device.open = false;
             ui.again();
         }
+    }
+
+    /// The ways out of here, in Settings.
+    pub(super) fn leave_section(&mut self, ui: &mut Ui, c: &mut Column) {
+        let text = "Kobo's own software copies files over USB and updates the Kobo. It starts once; after that brenReader is back.";
+        c.y += ui.paragraph(c.rest(), text, Style::new(14.0), DIM, 4) + 12.0;
+        let mut wrap = Wrap::new(c.rest(), 40.0);
+        let ways = ["Kobo's software", "Restart", "Switch off"];
+        if let Some(i) = wrap.buttons(ui, &ways, Kind_::Outlined) {
+            let how = [Leave::Kobo, Leave::Restart, Leave::Off][i];
+            self.device.ask = Some(Ask::Leave(how));
+        }
+        c.y = wrap.bottom();
     }
 
     /// Lists the networks around.

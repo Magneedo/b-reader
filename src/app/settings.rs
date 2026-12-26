@@ -99,9 +99,11 @@ impl App {
                 self.section(ui, &mut c, "Book server", Self::server_section);
             }
             self.section(ui, &mut c, "Appearance", Self::appearance_section);
-            if !ui.phone {
+            if !ui.phone && !PAPER {
                 self.section(ui, &mut c, "Highlights", Self::export_section);
             }
+            #[cfg(feature = "kobo")]
+            self.section(ui, &mut c, "Kobo", Self::leave_section);
             self.section(ui, &mut c, "About", Self::about_section);
             c.height()
         });

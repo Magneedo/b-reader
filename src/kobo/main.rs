@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
-use brenreader::app::device::{Ask, minute};
+use anyhow::{Context, Result, bail};
+use brenreader::app::device::{Ask, Leave, minute};
 use brenreader::app::{App, Shell};
 use brenreader::image::{self, Fit};
 use brenreader::ui::draw::{Area, Canvas};
@@ -57,6 +57,8 @@ const SOON: Duration = Duration::from_millis(200);
 const PATIENCE: Duration = Duration::from_millis(700);
 /// News that nobody waits for is shown this often at most.
 const NEWS: Duration = Duration::from_millis(300);
+/// Once it ran for this long it works: `kobo/start` counts the tries.
+const PROVEN: Duration = Duration::from_secs(60);
 /// At night, what the server has for the reader is fetched.
 const NIGHT: i64 = 4 * 60;
 
@@ -126,6 +128,8 @@ struct Reader {
     since: Option<Instant>,
     /// The night's work is due at this time.
     night: Option<i64>,
+    /// When it has shown that it works.
+    proven: Option<Instant>,
 }
 
 impl Reader {
@@ -163,6 +167,7 @@ impl Reader {
             pressed: false,
             since: None,
             night: None,
+            proven: Some(Instant::now() + PROVEN),
         };
         reader.fit();
         Ok(reader)
@@ -511,8 +516,49 @@ impl Reader {
                     });
                 });
             }
+            // The main loop does that.
+            leave @ Some(Ask::Leave(_)) => self.shell.app.device.ask = leave,
             None => {}
         }
+    }
+
+    /// Tells `kobo/start` that this program works.
+    fn prove(&mut self) {
+        self.proven = None;
+        let _ = std::fs::remove_file(path(&format!("{DATA}/tries")));
+    }
+
+    /// Ends everything for a restart or to switch off.
+    fn leave(&mut self, how: Leave) -> Result<()> {
+        self.close();
+        self.prove();
+        let since = Instant::now();
+        loop {
+            self.shell.news();
+            self.shell.settle();
+            if !jobs::busy() || since.elapsed() >= PATIENCE * 10 {
+                break;
+            }
+            std::thread::sleep(SOON);
+        }
+        wifi::off();
+        if how == Leave::Kobo {
+            std::fs::write(path(&format!("{DATA}/once")), "")?;
+        }
+        unsafe { libc::sync() };
+        let program = if how == Leave::Off {
+            "poweroff"
+        } else {
+            "reboot"
+        };
+        trace(|| program.into());
+        let done = std::process::Command::new(program).status();
+        if done.is_ok_and(|status| status.success()) {
+            return Ok(());
+        }
+        // `kobo/start` then starts the reader again.
+        let _ = std::fs::remove_file(path(&format!("{DATA}/once")));
+        bail!("{program} did not work")
     }
 
     /// Switches Wi-Fi off when nobody needs it; tells when to look again.
@@ -531,7 +577,14 @@ impl Reader {
 
     fn run(&mut self, news: &mut File) -> Result<()> {
         loop {
+            if let Some(Ask::Leave(how)) = self.shell.app.device.ask {
+                return self.leave(how);
+            }
+            if self.proven.is_some_and(|at| at <= Instant::now()) {
+                self.prove();
+            }
             let mut next: Vec<Instant> = vec![];
+            next.extend(self.proven);
             if self.sleep == Sleep::Awake {
                 self.serve();
             }
@@ -652,6 +705,7 @@ fn start(files: Vec<PathBuf>) -> Result<()> {
         let _ = (&waker).write(&1u64.to_ne_bytes());
     }));
     let _ = web::ONLINE.set(Box::new(wifi::online));
+    let _ = web::CLOCK.set(power::set_clock);
     let mut reader = Reader::new(files)?;
     wifi::allow(reader.shell.app.device.kept.wifi);
     reader.run(&mut news)
@@ -660,6 +714,8 @@ fn start(files: Vec<PathBuf>) -> Result<()> {
 fn main() {
     let done = match std::env::args().nth(1).as_deref() {
         Some("--version") => return println!("brenReader {}", env!("CARGO_PKG_VERSION")),
+        // For `kobo/start`: whether it may start, which a page button prevents.
+        Some("--free") => std::process::exit(Inputs::open().is_held() as i32),
         Some("--measure") => measure(),
         _ => start(std::env::args_os().skip(1).map(PathBuf::from).collect()),
     };

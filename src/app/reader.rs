@@ -707,6 +707,10 @@ fn lookup(ui: &mut Ui, q: &str, found: &Option<Result<Found, String>>) -> bool {
                     c.y += 14.0;
                     c.y += ui.paragraph(c.rest(), title, Style::new(16.0).bold(), TEXT, 2) + 4.0;
                     c.y += ui.paragraph(c.rest(), text, body, TEXT, 99) + 10.0;
+                    if PAPER {
+                        // There is no browser.
+                        return c.height();
+                    }
                     let label = "Read on Wikipedia";
                     let mut place = c.take(40.0);
                     place.w = ui.button_width(Some(icons::OPEN_IN_BROWSER), label);

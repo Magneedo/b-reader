@@ -70,7 +70,12 @@ fn post(url: &str, token: &str, body: Value) -> Result<Vec<u8>> {
         follow: false,
         ..Default::default()
     };
-    Ok(net::fetch(&request)?.1)
+    let answer = net::fetch(&request)?;
+    #[cfg(feature = "kobo")]
+    if let Some(date) = answer.0.header("date") {
+        crate::web::set_clock(date);
+    }
+    Ok(answer.1)
 }
 
 // ------------------------------------------------------------------ sign-in

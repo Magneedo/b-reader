@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prints the licenses of everything built into brenReader.
 
-Usage: licenses.py TARGET > licenses.txt   (such as aarch64-apple-ios)
+Usage: licenses.py TARGET [OPTIONS FOR CARGO] > licenses.txt   (such as aarch64-apple-ios)
 
 Settings shows the file, which lies next to the program.
 """
@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 
-command = ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", sys.argv[1]]
+command = ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", *sys.argv[1:]]
 data = json.loads(subprocess.run(command, check=True, capture_output=True).stdout)
 packages = {p["id"]: p for p in data["packages"]}
 needs = {
