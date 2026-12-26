@@ -986,10 +986,12 @@ impl Paged {
             }
         } else {
             let group = self.group(app, self.page);
-            for next in [
-                Some(group.end).filter(|p| *p < self.count),
-                group.start.checked_sub(1),
-            ] {
+            let after = Some(group.end).filter(|p| *p < self.count);
+            // A Kobo takes longer to draw a page than to turn it.
+            let more = after.filter(|_| cfg!(feature = "kobo"));
+            let more = more.map(|p| self.group(app, p).end);
+            let more = more.filter(|p| *p < self.count);
+            for next in [after, group.start.checked_sub(1), more] {
                 let pages = next.map(|p| self.place(app, view, p).pages);
                 wanted.extend(pages.unwrap_or_default());
             }

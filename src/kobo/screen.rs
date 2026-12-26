@@ -56,6 +56,13 @@ const SET_VAR: u32 = 0x4601;
 const GET_FIX: u32 = 0x4602;
 const SEND: u32 = 0x4024_462e;
 const WAIT_DONE: u32 = 0xc008_462f;
+/// Until the controller has read the picture.
+const WAIT_READ: u32 = 0x4004_4637;
+const SET_REST: u32 = 0x4004_4630;
+/// After how many milliseconds without an order the controller rests. Waking it
+/// takes 45, being awake 65 mA: pages turned quickly find it awake.
+const REST: i32 = 3000;
+const CONTROLLER: &str = "/proc/hwtcon/cmd";
 
 /// How the ink is moved.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -122,26 +129,32 @@ fn wave(kind: Kind, ink: Ink) -> (Wave, bool) {
 
 /// Difference between two parts of a color that nobody sees; scans of black
 /// and white pages have some.
-const FAINT: i32 = 12;
+const FAINT: u8 = 12;
 
 /// Copies a row and tells what is in it.
 fn copy(from: &[u32], to: &mut [u32], swap: bool, ink: &mut Ink) {
     let (mut grey, mut colored) = (0, 0);
-    for (to, &p) in to.iter_mut().zip(from) {
-        let [_, r, g, b] = p.to_be_bytes().map(i32::from);
-        let far = (r - g).abs().max((g - b).abs());
-        colored += (far > FAINT) as u32;
-        // 0 and 255 are what one more makes 1 and 0.
-        grey |= p.wrapping_add(1) & 0xfe;
-        *to = p;
+    // In pieces that can be counted in a byte: that is what the processor does
+    // for many pixels at once.
+    for piece in from.chunks(128) {
+        let mut count = 0u8;
+        for p in piece {
+            let [b, g, r, _] = p.to_le_bytes();
+            let far = r.abs_diff(g).max(g.abs_diff(b));
+            count += (far > FAINT) as u8;
+            // 0 and 255 are what one more makes 1 and 0.
+            grey |= b.wrapping_add(1) & 0xfe;
+        }
+        colored += count as usize;
     }
+    to[..from.len()].copy_from_slice(from);
     if swap {
         for p in to {
             *p = *p & 0xff00_ff00 | (*p & 0xff) << 16 | (*p >> 16) & 0xff;
         }
     }
     ink.grey |= grey != 0;
-    ink.colored += colored as usize;
+    ink.colored += colored;
     ink.all += from.len();
 }
 
@@ -237,6 +250,9 @@ pub struct Screen {
     pages: u32,
     /// How many there may be.
     pub most: u32,
+    /// The page that lies in the picture and is not shown yet: where its
+    /// pixels come from, and what is in it.
+    laid: Option<(*const u32, Ink)>,
 }
 
 /// Upright.
@@ -248,6 +264,7 @@ impl Screen {
         let file = OpenOptions::new().read(true).write(true).open(&name);
         let file = file.with_context(|| name)?;
         let picture = Picture::new(&file, 1)?;
+        ask(&file, SET_REST, &mut { REST });
         Ok(Screen {
             width: picture.width,
             height: picture.height,
@@ -257,12 +274,14 @@ impl Screen {
             marker: 0,
             pages: 0,
             most: 12,
+            laid: None,
         })
     }
 
     /// Has the picture lie another way in the screen; as before when that does
     /// not work.
     pub fn turn(&mut self, rotation: u8) -> Result<()> {
+        self.laid = None;
         match Picture::new(&self.file, rotation) {
             Ok(new) => {
                 (self.width, self.height) = (new.width, new.height);
@@ -281,6 +300,11 @@ impl Screen {
 
     /// Puts a part of `page` where the controller takes it from.
     fn put(&mut self, page: &[u32], area: Area) -> Ink {
+        self.laid = None;
+        // It may still read what it was told to show last.
+        if self.marker != 0 {
+            ask(&self.file, WAIT_READ, &mut self.marker.clone());
+        }
         let to = &self.picture;
         let all = unsafe { std::slice::from_raw_parts_mut(to.memory, to.length) };
         let mut ink = Ink::default();
@@ -312,7 +336,11 @@ impl Screen {
             }
         }
         let start = std::time::Instant::now();
-        let ink = self.put(page, area);
+        let laid = self.laid.take().filter(|laid| laid.0 == page.as_ptr());
+        let ink = match laid {
+            Some((_, ink)) => ink,
+            None => self.put(page, area),
+        };
         let copied = start.elapsed().as_secs_f64() * 1e3;
         trace(|| format!("copied in {copied:.1} ms"));
         let (wave, full) = wave(kind, ink);
@@ -326,6 +354,18 @@ impl Screen {
     pub fn hide(&mut self, page: &[u32]) {
         self.wait();
         self.put(page, self.whole());
+    }
+
+    /// Wakes the controller before it is clear what to show.
+    pub fn rouse(&self) {
+        let _ = std::fs::write(path(CONTROLLER), "fiti_power 1");
+    }
+
+    /// Has the page that is wanted next lie in the picture: then only the
+    /// order to show it is left. It has to stay as it is until then.
+    pub fn lay(&mut self, page: &[u32]) {
+        let ink = self.put(page, self.whole());
+        self.laid = Some((page.as_ptr(), ink));
     }
 
     /// Shows the page that was hidden.
