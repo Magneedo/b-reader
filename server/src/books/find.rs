@@ -159,6 +159,7 @@ mod tests {
             ("1965-01-01".into(), String::new(), String::new())
         );
         assert_eq!(spoken(&["en".into(), "xx".into(), "ger".into()]), "English, German");
-        assert!(story("/works/OL1W/../x").is_err() && story("/works/OLW").is_err());
+        let refused = |work| story(work).unwrap_err().to_string() == "odd work";
+        assert!(refused("/works/OL1W/../x") && refused("/works/OLW"));
     }
 }

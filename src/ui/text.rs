@@ -148,6 +148,21 @@ pub struct Word {
     pub right_to_left: bool,
 }
 
+impl Word {
+    /// Where a line of this width ends when the word is longer: after what
+    /// fits, and after one letter at least.
+    fn cut(&self, width: f32) -> Option<usize> {
+        let fits = match self.right_to_left {
+            true => {
+                let fits = |e: &&(u32, f32)| self.width - e.1 <= width;
+                self.edges.iter().filter(fits).count()
+            }
+            false => self.edges.partition_point(|e| e.1 <= width),
+        };
+        self.edges.get(fits.max(2) - 1).map(|e| e.0 as usize)
+    }
+}
+
 /// A glyph drawn at one size: coverage, or colors for an emoji.
 pub struct Mask {
     pub width: usize,
@@ -517,6 +532,30 @@ impl Fonts {
         word
     }
 
+    /// The start of a word that may go on for many lines: enough of it to see
+    /// where a line of this width ends, or all of it. `before` is how much the
+    /// line before it took.
+    fn start(
+        &mut self,
+        style: Style,
+        text: &str,
+        right_to_left: bool,
+        width: f32,
+        before: usize,
+    ) -> Arc<Word> {
+        let mut len = (before * 2 + 16).max(64);
+        while len < text.len() {
+            let to = text.floor_char_boundary(len);
+            let word = self.shape(style, &text[..to], right_to_left);
+            // As much again behind the cut, as letters change with the next.
+            if word.width > width + 0.01 && word.cut(width).is_some_and(|cut| cut * 2 <= to) {
+                return Arc::new(word);
+            }
+            len *= 2;
+        }
+        self.word(style, text, right_to_left)
+    }
+
     fn shape(&mut self, style: Style, text: &str, right_to_left: bool) -> Word {
         let own = self.face(style);
         // Parts of the word by the font that has their characters.
@@ -863,22 +902,17 @@ impl Fonts {
             };
             // A word wider than the line is cut into lines of its own.
             while piece.word.width > shape.width + 0.01 && line.pieces.is_empty() {
-                let edges = &piece.word.edges;
-                let fits = match backwards {
-                    true => edges
-                        .iter()
-                        .filter(|e| piece.word.width - e.1 <= shape.width)
-                        .count(),
-                    false => edges.partition_point(|e| e.1 <= shape.width),
-                };
-                let Some(cut) = edges
-                    .get(fits.max(2) - 1)
-                    .map(|e| (piece.from + e.0) as usize)
-                else {
+                let Some(cut) = piece.word.cut(shape.width) else {
                     break;
                 };
                 let part = piece.from as usize..piece.to as usize;
-                if cut <= part.start || cut >= part.end || out.lines.len() + 1 >= shape.lines {
+                let cut = part.start + cut;
+                if cut <= part.start || cut >= part.end {
+                    break;
+                }
+                if out.lines.len() + 1 >= shape.lines {
+                    // The last line has all that is left.
+                    piece.word = self.word(look.style, &text[part], backwards);
                     break;
                 }
                 line.pieces.push(Piece {
@@ -889,7 +923,8 @@ impl Fonts {
                     ..piece.clone()
                 });
                 finish(&mut line, cut, false, &mut out, self);
-                piece.word = self.word(look.style, &text[cut..part.end], backwards);
+                let rest = &text[cut..part.end];
+                piece.word = self.start(look.style, rest, backwards, shape.width, cut - part.start);
                 piece.from = cut as u32;
             }
             width = piece.x + piece.word.width + piece.space;
@@ -1153,5 +1188,63 @@ impl Layout {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_words_are_cut_as_if_shaped_whole() {
+        let mut fonts = Fonts::default();
+        let style = Style::new(18.0);
+        for unit in [
+            "Zm9vYmFyMTIzfi",
+            "ภาษาไทยเป็นภาษาที่",
+            "العربيةلغةجميلة",
+            "e\u{301}a\u{308}",
+            "👨‍👩‍👧‍👦",
+            "iiiil",
+        ] {
+            for (width, len) in [(10.0, 500), (80.0, 1500), (700.0, 3000), (3000.0, 3000)] {
+                let text = unit.repeat(len / unit.len());
+                let runs = [Run::new(text.len(), style, 0)];
+                let layout = fonts.layout(&text, &runs, Shape::new(width));
+                let mut from = 0;
+                for line in &layout.lines {
+                    let rest = fonts.word(style, &text[from..], is_right_to_left(first(unit)));
+                    let cut = rest.cut(width).filter(|_| rest.width > width + 0.01);
+                    let to = cut.map_or(text.len(), |cut| from + cut);
+                    assert_eq!((line.from, line.to), (from, to), "{unit} {width}");
+                    from = to;
+                }
+                assert_eq!(from, text.len());
+            }
+        }
+    }
+
+    fn first(text: &str) -> char {
+        text.chars().next().unwrap()
+    }
+
+    #[test]
+    fn long_words_are_not_shaped_again_for_each_line() {
+        let mut fonts = Fonts::default();
+        let text = "Zm9vYmFyMTIz".repeat(2000);
+        let runs = [Run::new(text.len(), Style::new(18.0), 0)];
+        let layout = fonts.layout(&text, &runs, Shape::new(300.0));
+        assert!(layout.lines.len() > 500);
+        // Every line, the word as a whole, and what is left at the end.
+        let shaped = fonts.words.values().flat_map(|w| w.keys());
+        assert!(shaped.map(|w| w.len()).sum::<usize>() < text.len() * 3);
+        // What does not fit in the lines there are is kept.
+        let two = Shape {
+            lines: 2,
+            ..Shape::new(300.0)
+        };
+        let layout = fonts.layout(&text, &runs, two);
+        assert_eq!(layout.lines.len(), 2);
+        assert_eq!(layout.lines[1].pieces[0].to as usize, text.len());
     }
 }

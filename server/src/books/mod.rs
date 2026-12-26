@@ -510,3 +510,35 @@ fn count_download(db: &Db, me: &Me, book: i64) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recently_read() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "ATTACH ':memory:' AS own;
+             CREATE TABLE books(id INTEGER PRIMARY KEY, uuid TEXT);
+             CREATE TABLE own.sync(me INTEGER, doc TEXT, kind TEXT, at INTEGER, value TEXT,
+                 PRIMARY KEY(me, doc, kind)) WITHOUT ROWID;
+             INSERT INTO books VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e');
+             INSERT INTO own.sync VALUES
+                 (1, 'book:a', 'opened', 50, '1'), (1, 'book:a', 'place', 10, '1'), (1, 'book:b', 'place', 40, '1'),
+                 (1, 'book:c', 'place', 60, '1'), (1, 'book:d', 'favorite', 90, '1'), (1, 'book:e', 'place', 90, NULL),
+                 (1, 'file:b', 'place', 90, '1'), (2, 'book:d', 'opened', 70, '1');",
+        )
+        .unwrap();
+        let sql = format!("SELECT b.id FROM books b {} ORDER BY r.at DESC NULLS LAST, b.id", library::OPENED);
+        let ids = |me: i64| -> Vec<i64> {
+            db.prepare(&sql).unwrap().query_map([me], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        assert_eq!((ids(1), ids(2)), (vec![3, 1, 2, 4, 5], vec![4, 1, 2, 3, 5]));
+
+        // Each book is looked up, not compared with everything opened.
+        let mut plan = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = plan.query_map([1], |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+        assert!(plan.iter().any(|p| p.starts_with("SEARCH r USING AUTOMATIC")), "{plan:#?}");
+    }
+}

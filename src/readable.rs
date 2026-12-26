@@ -557,7 +557,7 @@ impl Page<'_> {
                     .sum();
                 len > 0.0 && lists as f64 / len > 0.9
             };
-            let text_share = share(&[
+            let blocks = [
                 "blockquote",
                 "dl",
                 "div",
@@ -570,7 +570,7 @@ impl Page<'_> {
                 "span",
                 "li",
                 "td",
-            ]);
+            ];
             let bad = pictures > 1.0 && paragraphs / pictures < 0.5 && !list
                 || !list && items > paragraphs
                 || inputs > (paragraphs / 3.0).floor()
@@ -583,7 +583,9 @@ impl Page<'_> {
                 || weight >= 25.0 && density > 0.5
                 || embeds.len() == 1 && len < 75.0
                 || embeds.len() > 1
-                || pictures == 0.0 && text_share == 0.0 && len < 25.0;
+                || pictures == 0.0
+                    && len < 25.0
+                    && !self.all(n, &blocks).iter().any(|&b| self.length(b) > 0);
             // A list of pictures is a gallery, not navigation.
             let gallery = list && pictures > 0.0 && pictures == count(&["li"]);
             if bad && !gallery {
@@ -592,38 +594,86 @@ impl Page<'_> {
         }
     }
 
+    /// Pages nest as deep as they like, so this keeps its own list of what is
+    /// left to write: elements, and those that only miss their end.
     fn write(&self, n: u32, out: &mut String) {
-        let node = self.dom.node(n);
         let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
-        if node.name.is_empty() {
-            out.push_str(&escape(&node.text));
-            return;
-        }
-        *out += &format!("<{}", node.name);
-        for (name, value) in self.dom.attrs(n) {
-            let kept = matches!(
-                &**name,
-                "href"
-                    | "src"
-                    | "id"
-                    | "name"
-                    | "start"
-                    | "width"
-                    | "height"
-                    | "xlink:href"
-                    | "alt"
-            );
-            if kept {
-                *out += &format!(" {name}=\"{}\"", escape(value).replace('"', "&quot;"));
+        let mut left = vec![(n, false)];
+        while let Some((n, end)) = left.pop() {
+            let node = self.dom.node(n);
+            if end {
+                *out += &format!("</{}>", node.name);
+                continue;
+            }
+            if node.name.is_empty() {
+                out.push_str(&escape(&node.text));
+                continue;
+            }
+            *out += &format!("<{}", node.name);
+            for (name, value) in self.dom.attrs(n) {
+                let kept = matches!(
+                    &**name,
+                    "href"
+                        | "src"
+                        | "id"
+                        | "name"
+                        | "start"
+                        | "width"
+                        | "height"
+                        | "xlink:href"
+                        | "alt"
+                );
+                if kept {
+                    *out += &format!(" {name}=\"{}\"", escape(value).replace('"', "&quot;"));
+                }
+            }
+            out.push('>');
+            if !matches!(
+                &*node.name,
+                "img" | "br" | "hr" | "source" | "wbr" | "col" | "embed"
+            ) {
+                left.push((n, true));
+                let from = left.len();
+                left.extend(self.dom.children(n).map(|c| (c, false)));
+                left[from..].reverse();
             }
         }
-        out.push('>');
-        if !matches!(
-            &*node.name,
-            "img" | "br" | "hr" | "source" | "wbr" | "col" | "embed"
-        ) {
-            self.dom.children(n).for_each(|c| self.write(c, out));
-            *out += &format!("</{}>", node.name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_boxes_need_a_block_with_text() {
+        let words = "Words of an article, long enough to be taken for one. ".repeat(12);
+        let boxes = "<ul>Loose</ul><ul><li></li><li>Listed</li></ul>";
+        let out = extract(&format!("<div><p>{words}</p>{boxes}</div>")).unwrap();
+        assert!(!out.contains("Loose") && out.contains("Listed"), "{out}");
+    }
+
+    #[test]
+    fn deep_pages_keep_everything() {
+        let words = "Words of an article, long enough to be taken for one. ".repeat(12);
+        let start = format!("<p id=\"a\">{words}</p>");
+        let end =
+            "<a href=\"/x?a=1&amp;b=&quot;2&quot;\">a &lt;link></a><img src=\"p.png\"><br>last";
+        for tag in ["font", "blockquote"] {
+            let page = |deep| format!("{start}{}{end}", format!("<{tag}>").repeat(deep));
+            let whole = page(100) + &format!("</{tag}>").repeat(100);
+            let out = extract(&format!("<div>{}</div>", page(100))).unwrap();
+            assert!(out.contains(&whole), "{out}");
+            // Too deep for a function that calls itself, on as small a stack
+            // as the server's threads have.
+            let html = format!("<div>{}</div>", page(6_000));
+            let small = std::thread::Builder::new().stack_size(1 << 20);
+            let out = small.spawn(move || extract(&html)).unwrap().join().unwrap();
+            let out = out.unwrap();
+            let link = "<a href=\"/x?a=1&amp;b=&quot;2&quot;\">";
+            for part in [&start, link, "a &lt;link>", "<img src=\"p.png\">", "last"] {
+                assert!(out.contains(part), "{tag} {part}");
+            }
         }
     }
 }

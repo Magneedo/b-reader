@@ -487,9 +487,11 @@ pub fn mark(db: &Connection, me: &Me, books: &mut [Book]) -> Result<()> {
     Ok(())
 }
 
-/// Books this account had open, `r.at` is when; for lists that ask for it.
-pub const OPENED: &str = "LEFT JOIN (SELECT substr(doc, 6) AS uuid, max(at) AS at FROM own.sync
-    WHERE me = :own AND kind IN ('place', 'opened') AND value NOT NULL GROUP BY doc) r ON r.uuid = b.uuid";
+/// Books this account had open, `r.at` is when; for lists that ask for it. Only
+/// as text by type can SQLite look the names up instead of trying them all.
+pub const OPENED: &str = "LEFT JOIN (SELECT CAST(substr(doc, 6) AS TEXT) AS uuid, max(at) AS at FROM own.sync
+    WHERE me = :own AND doc >= 'book:' AND doc < 'book;' AND kind IN ('place', 'opened') AND value NOT NULL
+    GROUP BY doc) r ON r.uuid = b.uuid";
 
 /// The condition for books with something of this kind in the account.
 pub fn has(kind: &str) -> String {

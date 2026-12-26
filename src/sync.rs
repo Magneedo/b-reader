@@ -401,12 +401,14 @@ struct Key {
     at: i64,
 }
 
-/// All that waits and has a name that others understand.
+/// All that waits and has a name that others understand. Books are found by
+/// their number; without it every change would look through all of them.
 const WAITING: &str = "SELECT s.doc, s.kind, s.id, s.at, s.waiting,
         CASE WHEN s.doc GLOB 'a[0-9]*' THEN 'article:' || substr(s.doc, 2)
              WHEN b.remote GLOB 'urn:uuid:*' THEN 'book:' || substr(b.remote, 10)
              WHEN b.remote IS NULL AND length(b.sum) = 64 THEN 'file:' || b.sum END name
-     FROM sync s LEFT JOIN books b ON s.doc = 'b' || b.id
+     FROM sync s LEFT JOIN books b
+         ON b.id = CAST(substr(s.doc, 2) AS INTEGER) AND s.doc = 'b' || b.id
      WHERE s.waiting AND name IS NOT NULL";
 
 /// What still has to be sent, as this device and as the server calls it, and
@@ -1092,5 +1094,39 @@ mod tests {
         let web = json!({"c": 1, "f": 0.2, "q": "x", "all": 0.4, "own": {"o": 3}, "by": "web"});
         assert_eq!(share(receive(&web)), web);
         assert_eq!(receive(&json!("odd"))["label"], "");
+    }
+
+    #[test]
+    fn books_that_wait_are_found_by_their_number() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE books(id INTEGER PRIMARY KEY, remote TEXT, sum TEXT);
+             CREATE TABLE sync(doc TEXT, kind TEXT, id TEXT, at INTEGER, waiting INTEGER,
+                PRIMARY KEY(doc, kind, id)) WITHOUT ROWID;
+             INSERT INTO books VALUES (1, 'urn:uuid:one', ''), (2, NULL, printf('%064d', 2)),
+                (3, 'http://else', ''), (4, 'urn:uuid:four', ''), (12, 'urn:uuid:twelve', '');
+             INSERT INTO sync SELECT value, 'place', '', 5, value <> 'b4' FROM json_each(
+                '[\"b1\",\"b2\",\"b3\",\"b4\",\"b12\",\"b99\",\"a1\",\"a77\",\"b\",\"b01\",\"b1x\",\"b 1\",\"b1.0\",\"x1\",\"1\"]');",
+        )
+        .unwrap();
+        let mut stmt = db.prepare(WAITING).unwrap();
+        let found = stmt.query_map([], |r| Ok((r.get(0)?, r.get(5)?))).unwrap();
+        let mut found: Vec<(String, String)> = found.map(|r| r.unwrap()).collect();
+        found.sort();
+        let two = format!("file:{:064}", 2);
+        let all = [
+            ("a1", "article:1"),
+            ("a77", "article:77"),
+            ("b1", "book:one"),
+            ("b12", "book:twelve"),
+            ("b2", &two),
+        ];
+        assert_eq!(found, all.map(|(a, b)| (a.to_string(), b.to_string())));
+        let plan = format!("EXPLAIN QUERY PLAN {WAITING}");
+        let mut plan = db.prepare(&plan).unwrap();
+        let plan = plan.query_map([], |r| r.get::<_, String>(3)).unwrap();
+        let plan: Vec<String> = plan.map(|r| r.unwrap()).collect();
+        let direct = |l: &String| l.starts_with("SEARCH b USING INTEGER PRIMARY KEY");
+        assert!(plan.iter().any(direct), "{plan:?}");
     }
 }
