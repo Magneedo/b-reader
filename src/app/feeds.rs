@@ -151,7 +151,7 @@ impl Page {
 
     /// Asks for the same rows again, after a sync. The first row stays the
     /// selected one, whatever is new.
-    fn reload(&mut self) {
+    pub(super) fn reload(&mut self) {
         let selected = self.rows.get(self.selected).map(|r| r.id);
         let selected = selected.filter(|_| self.selected > 0);
         let count = self.rows.len().max(PAGE);
@@ -414,7 +414,7 @@ impl App {
         let mut place = r.cut_left(width);
         let tap = ui.tap(ui.id("title"), place);
         if tap.over || tap.focused {
-            let color = if tap.focused { ACCENT } else { 0x1aeeeeee };
+            let color = if tap.focused { ACCENT } else { PRESSED };
             ui.fill(place.inset(-6.0, 4.0), 12.0, color);
         }
         ui.icon(place.cut_right(28.0), icons::EXPAND_MORE, 20.0, TEXT);
@@ -543,7 +543,9 @@ impl App {
         let mut closed = false;
         ui.above(|ui| {
             let window = ui.window();
-            ui.fill(window, 0.0, 0x8a000000);
+            if !PAPER {
+                ui.fill(window, 0.0, 0x8a000000);
+            }
             closed = ui.sense(ui.id("beside"), window, TAP).clicked;
             let mut r = window;
             r = r.cut_left(304.0f32.min(window.w - 56.0) + ui.insets[3]);
@@ -607,7 +609,7 @@ impl App {
     fn article_row(&mut self, ui: &mut Ui, r: Rect, i: usize) -> bool {
         let row = self.feeds.rows[i].clone();
         let id = ui.id(("article", row.id));
-        let selected = i == self.feeds.selected && !ui.phone;
+        let selected = i == self.feeds.selected && !ui.phone && !PAPER;
         let tap = ui.sense(id, r, TAP | DRAG | if selected { HERE } else { 0 });
         let mut place = r;
         if let Some(drag) = ui.drag(id) {
@@ -615,7 +617,7 @@ impl App {
             let by = drag.at.0 - drag.start.0;
             if drag.done && by.abs() > r.w * 0.3 {
                 self.flip(ui, i, by > 0.0);
-            } else if !drag.done {
+            } else if !drag.done && !PAPER {
                 ui.swipe = Some((id, by));
             }
             ui.again();
@@ -640,7 +642,7 @@ impl App {
         if selected {
             ui.fill(place, 0.0, ACCENT);
         } else if tap.over || tap.down {
-            ui.fill(place, 0.0, 0x12eeeeee);
+            ui.fill(place, 0.0, HOVER);
         }
         ui.fill(rect(place.x, place.bottom() - 1.0, place.w, 1.0), 0.0, LINE);
         let mut inside = place.inset(14.0, 8.0);

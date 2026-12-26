@@ -180,7 +180,7 @@ impl App {
         c.y = wrap.bottom();
     }
 
-    fn server_form(&mut self, ui: &mut Ui, c: &mut Column) {
+    pub(super) fn server_form(&mut self, ui: &mut Ui, c: &mut Column) {
         let form = &mut self.settings.server;
         let look = FieldLook::default();
         let address = FieldLook {
@@ -341,7 +341,7 @@ impl App {
     }
 
     fn appearance_section(&mut self, ui: &mut Ui, c: &mut Column) {
-        let keys = if ui.phone {
+        let keys = if ui.phone || PAPER {
             ""
         } else {
             "Ctrl+=  Ctrl+-  Ctrl+0"
@@ -437,7 +437,7 @@ impl App {
             env!("CARGO_PKG_VERSION")
         );
         c.y += ui.paragraph(c.rest(), &text, BODY, TEXT, 3) + 4.0;
-        if !ui.phone {
+        if !ui.phone && !PAPER {
             let text = "Press ? on any page for its keyboard shortcuts.";
             c.y += ui.paragraph(c.rest(), text, BODY, DIM, 3);
         }

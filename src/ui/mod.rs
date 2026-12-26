@@ -5,11 +5,16 @@
 
 pub mod draw;
 pub mod field;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", feature = "kobo")))]
+mod fonts;
+#[cfg(feature = "kobo")]
+#[path = "folders.rs"]
 mod fonts;
 #[cfg(not(target_os = "ios"))]
 mod glyphs;
 pub mod icons;
+#[cfg(feature = "kobo")]
+mod keyboard;
 pub mod text;
 mod widgets;
 
@@ -28,13 +33,26 @@ pub use fonts::{families, find as find_font};
 pub use text::{Align, CHOSEN, Fonts, Layout, MONO, Run, SANS, SERIF, Shape, Style};
 pub use widgets::*;
 
-// dwl's palette, as in brendwl, the bar, foot and mako.
-pub const BACK: u32 = 0xff222222;
-pub const LINE: u32 = 0xff444444;
-pub const ACCENT: u32 = 0xff005577;
-pub const TEXT: u32 = 0xffeeeeee;
-pub const DIM: u32 = 0xffbbbbbb;
-pub const URGENT: u32 = 0xffff0000;
+/// Made for e-ink: black on white, and nothing moves on its way.
+pub const PAPER: bool = cfg!(feature = "kobo");
+
+const fn either(screen: u32, paper: u32) -> u32 {
+    if PAPER { paper } else { screen }
+}
+
+// dwl's palette, as in brendwl, the bar, foot and mako; on paper some of the
+// 16 greys it has.
+pub const BACK: u32 = either(0xff222222, 0xffffffff);
+pub const LINE: u32 = either(0xff444444, 0xffaaaaaa);
+pub const ACCENT: u32 = either(0xff005577, 0xffcccccc);
+pub const TEXT: u32 = either(0xffeeeeee, 0xff000000);
+pub const DIM: u32 = either(0xffbbbbbb, 0xff444444);
+pub const URGENT: u32 = either(0xffff0000, 0xff000000);
+/// The accent where it has to stand out from [`LINE`].
+pub const STRONG: u32 = either(ACCENT, TEXT);
+/// Laid over what the pointer is on, and over what is pressed.
+pub const HOVER: u32 = either(0x12eeeeee, 0x12000000);
+pub const PRESSED: u32 = either(0x1aeeeeee, 0x1a000000);
 /// dwl's border width.
 pub const BORDER: f32 = 3.0;
 
@@ -202,6 +220,13 @@ struct Scroll {
     aim: Option<(f32, f32, f64)>,
 }
 
+impl Scroll {
+    /// On by nearly what is shown, so that a line is seen twice.
+    fn turn(&mut self, pages: f32) {
+        self.offset = (self.offset + self.view * 0.9 * pages).clamp(0.0, self.max);
+    }
+}
+
 /// Something on its way to its place.
 struct Motion {
     since: f64,
@@ -341,6 +366,11 @@ pub struct Ui {
     answer: Option<(Id, usize)>,
     /// Gets the focus as soon as it is there.
     wanted: Option<Id>,
+    #[cfg(feature = "kobo")]
+    board: keyboard::Keyboard,
+    /// Something that belongs here is about to be there. On paper it is worth
+    /// waiting for.
+    pub coming: bool,
     toast: Option<(String, f64)>,
     tip: Option<(Rect, String)>,
     again: bool,
@@ -417,6 +447,9 @@ impl Ui {
             chosen: None,
             answer: None,
             wanted: None,
+            #[cfg(feature = "kobo")]
+            board: Default::default(),
+            coming: false,
             toast: None,
             tip: None,
             again: false,
@@ -489,6 +522,10 @@ impl Ui {
 
     /// Takes an event in; true when the interface has to look at it.
     pub fn event(&mut self, event: Event) -> bool {
+        #[cfg(feature = "kobo")]
+        if let Some(answer) = self.keyboard_event(&event) {
+            return answer;
+        }
         match event {
             Event::Move(finger, at) => return self.moved(finger, at),
             Event::Down(finger, at) => self.down(finger, at),
@@ -622,7 +659,7 @@ impl Ui {
                 self.again = true;
             }
         }
-        if let Some(s) = p.scrolling.and_then(|id| self.scrolls.get_mut(&id)) {
+        if !PAPER && let Some(s) = p.scrolling.and_then(|id| self.scrolls.get_mut(&id)) {
             let next = s.offset - by.1 - s.pull;
             s.pull = if s.pull > 0.0 || s.offset == 0.0 {
                 -next.min(0.0)
@@ -715,7 +752,13 @@ impl Ui {
         } else if let Some(id) = p.scrolling {
             let still = self.now - p.moved_at > 0.05;
             if let Some(s) = self.scrolls.get_mut(&id) {
-                if std::mem::take(&mut s.pull) > PULL {
+                let by = p.at.1 - p.start.1;
+                if PAPER && (s.offset > 0.0 || by < 0.0) {
+                    // A swipe is a page.
+                    s.turn(-by.signum());
+                } else if PAPER {
+                    self.pulled = (by > PULL).then_some(id);
+                } else if std::mem::take(&mut s.pull) > PULL {
                     self.pulled = Some(id);
                 } else if !still {
                     s.speed = -p.speed.1;
@@ -783,6 +826,7 @@ impl Ui {
         self.clip = self.window();
         self.wake = None;
         self.again = false;
+        self.coming = false;
         self.chosen = self.answer.take();
         self.tip = None;
         self.writing = None;
@@ -835,6 +879,8 @@ impl Ui {
     pub fn end(&mut self) -> bool {
         self.popups();
         self.notices();
+        #[cfg(feature = "kobo")]
+        self.keyboard_pass();
         self.move_focus();
         self.key = None;
         self.commit = None;
@@ -940,6 +986,9 @@ impl Ui {
 
     /// How much of its way something still has to go, from 1 to 0.
     fn way(&self, id: Id) -> f32 {
+        if PAPER {
+            return 0.0;
+        }
         let since = self.motions.get(&id).map_or(f64::MIN, |m| m.since);
         (1.0 - (self.now - since) / SLIDE).max(0.0).powi(3) as f32
     }
@@ -947,6 +996,9 @@ impl Ui {
     /// Has what is drawn next come from the right (`step` 1) or left (-1), and
     /// what is there make room. A held key is not kept waiting.
     pub fn slide(&mut self, id: Id, step: isize) {
+        if PAPER {
+            return;
+        }
         let moves = self.way(id) > 0.0;
         let old = match self.motions.remove(&id) {
             _ if moves => vec![],
@@ -1035,7 +1087,7 @@ impl Ui {
         Tap {
             id,
             over: self.over == Some(id) && self.press.is_none_or(|p| p.id == Some(id)),
-            down: self.press.is_some_and(|p| p.id == Some(id) && !p.dragging),
+            down: !PAPER && self.press.is_some_and(|p| p.id == Some(id) && !p.dragging),
             clicked,
             secondary: self.secondary == Some(id),
             focused: has && self.keys && !self.phone,
@@ -1206,6 +1258,17 @@ impl Ui {
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), self.now + 4.0));
         self.again = true;
+    }
+
+    /// The same, for as long as it is asked for.
+    pub fn notice(&mut self, text: &str) {
+        self.toast_panel(text);
+    }
+
+    /// No finger is down, and nothing waits for an answer.
+    #[cfg(feature = "kobo")]
+    pub fn is_idle(&self) -> bool {
+        self.press.is_none() && self.fingers.is_empty() && self.popup.is_none()
     }
 
     /// Something to say about `r` when the pointer rests on it.

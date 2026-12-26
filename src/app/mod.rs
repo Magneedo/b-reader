@@ -1,6 +1,8 @@
 //! The app itself: four pages, the readers, and what they share.
 
 mod browse;
+#[cfg(feature = "kobo")]
+pub mod device;
 mod feeds;
 mod flow;
 mod library;
@@ -126,7 +128,17 @@ pub struct App {
     zoom: i32,
     keys: Option<Keys>,
     toast: Option<String>,
+    /// A book is on its way to the screen.
+    opening: bool,
     sync: Syncing,
+    /// This pass is only to see the page that many further on, and whether
+    /// all of it was there; None when there is no such page.
+    #[cfg(feature = "kobo")]
+    peek: isize,
+    #[cfg(feature = "kobo")]
+    found: Option<bool>,
+    #[cfg(feature = "kobo")]
+    pub device: device::Device,
 }
 
 /// When to talk to the brenReader Server next, while somebody is signed in.
@@ -137,13 +149,16 @@ struct Syncing {
     /// Seconds from now, asked for since the last pass.
     wanted: Option<f64>,
     busy: bool,
+    /// Books that were sent here are being loaded.
+    loading: bool,
     error: Option<String>,
     /// The server does not know this device any more.
     refused: bool,
 }
 
-/// Seconds between syncs when nothing happens here.
-const EVERY: f64 = 300.0;
+/// Seconds between syncs when nothing happens here. On paper the network is
+/// off by then.
+const EVERY: f64 = if PAPER { 6.0 * 3600.0 } else { 300.0 };
 
 impl App {
     fn new() -> App {
@@ -164,11 +179,33 @@ impl App {
             zoom: zoom.filter(|z| ZOOMS.contains(z)).unwrap_or(100),
             keys: None,
             toast: None,
+            opening: false,
             sync: Syncing {
                 account: sync::account(),
                 ..Default::default()
             },
+            #[cfg(feature = "kobo")]
+            peek: 0,
+            #[cfg(feature = "kobo")]
+            found: None,
+            #[cfg(feature = "kobo")]
+            device: device::Device::load(),
         }
+    }
+
+    /// The book that is open.
+    #[cfg(feature = "kobo")]
+    pub fn reading(&self) -> Option<i64> {
+        let doc = &self.reader.as_ref()?.common.doc;
+        doc.strip_prefix('b')?.parse().ok()
+    }
+
+    /// Opens the book that was open last time; false when there was none.
+    #[cfg(feature = "kobo")]
+    pub fn resume(&mut self) -> bool {
+        self.go(1);
+        let open = db::setting("open").and_then(|id| id.parse().ok());
+        open.map(|id| self.open_book(id, None)).is_some()
     }
 
     /// Says something at the bottom of the window.
@@ -178,6 +215,10 @@ impl App {
 
     /// Has places, marks and the like sent and asked for in `seconds`.
     pub fn sync_in(&mut self, seconds: f64) {
+        if PAPER && seconds > 0.0 {
+            // Goes out when the book is closed or the reader sleeps.
+            return;
+        }
         let wanted = self.sync.wanted.map_or(seconds, |w| w.min(seconds));
         self.sync.wanted = Some(wanted);
     }
@@ -205,6 +246,7 @@ impl App {
                             app.refresh_reader(&changed);
                             app.library.load();
                         }
+                        app.load_sent();
                     }
                     Err(e) => {
                         let refused = matches!(e.downcast_ref(), Some(Refused(401 | 403)));
@@ -217,6 +259,31 @@ impl App {
             });
         }
         ui.wake_at(state.due);
+    }
+
+    /// Fetches everything there is, while nobody uses the device.
+    #[cfg(feature = "kobo")]
+    pub fn fetch(&mut self) {
+        self.sync_in(0.0);
+        action(crate::opds::sync, |app, _| app.library.load());
+        action(crate::feeds::sync, |app, _| app.feeds.reload());
+    }
+
+    /// Loads the books that were sent to this device on the server.
+    fn load_sent(&mut self) {
+        if self.sync.loading || !sync::expects() {
+            return;
+        }
+        self.sync.loading = true;
+        action(sync::load_sent, |app, result| {
+            app.sync.loading = false;
+            app.library.load();
+            match result.unwrap_or_default().as_slice() {
+                [] => {}
+                [title] => app.say(format!("“{title}” is here")),
+                all => app.say(format!("{} books are here", all.len())),
+            }
+        });
     }
 
     fn go(&mut self, page: usize) {
@@ -282,10 +349,14 @@ impl App {
         }
         ui.moving(screen, ui.window(), |ui| match reading {
             true => self.reader_pass(ui),
+            #[cfg(feature = "kobo")]
+            false if self.device.setup.is_some() => self.setup_page(ui),
             false => self.pages(ui),
         });
         self.browse_dialog(ui);
         self.reading_sheet(ui);
+        #[cfg(feature = "kobo")]
+        self.device_sheets(ui);
         if let Some(keys) = &self.keys
             && shortcuts(ui, keys)
         {
@@ -293,6 +364,10 @@ impl App {
         }
         if let Some(text) = self.toast.take() {
             ui.toast(text);
+        }
+        if PAPER && self.opening {
+            ui.coming = true;
+            ui.notice("Opening…");
         }
     }
 
@@ -302,17 +377,19 @@ impl App {
         r.cut_top(ui.insets[0]);
         r.cut_right(ui.insets[1]);
         r.cut_left(ui.insets[3]);
+        #[cfg(feature = "kobo")]
+        self.device_strip(ui, r.cut_top(device::STRIP));
         if ui.width >= 720.0 {
             let mut rail = r.cut_left(80.0);
             ui.fill(r.cut_left(BORDER), 0.0, LINE);
-            r.cut_bottom(ui.insets[2]);
+            r.cut_bottom(if PAPER { ui.keyboard } else { ui.insets[2] });
             rail.cut_top(8.0);
             for (i, (icon, label)) in PAGES.iter().enumerate() {
                 let place = rail.cut_top(68.0);
                 self.destination(ui, i, place, *icon, label);
             }
         } else {
-            r.cut_bottom(ui.insets[2]);
+            r.cut_bottom(if PAPER { ui.keyboard } else { ui.insets[2] });
             let mut bar = r.cut_bottom(if ui.keyboard > 0.0 { 0.0 } else { 72.0 });
             let width = bar.w / PAGES.len() as f32;
             for (i, (icon, label)) in PAGES.iter().enumerate() {
@@ -337,7 +414,7 @@ impl App {
             ui.say(r, "Selected");
             ui.fill(pill, 16.0, ACCENT);
         } else if tap.over || tap.down {
-            ui.fill(pill, 16.0, 0x1aeeeeee);
+            ui.fill(pill, 16.0, PRESSED);
         }
         if tap.focused {
             ui.border(pill, 16.0, if on { TEXT } else { ACCENT }, BORDER);
@@ -464,8 +541,9 @@ pub fn save(key: &str, value: impl Into<String>) {
     );
 }
 
-/// Year, month and day of a time, where the person is.
-fn date(time: i64) -> (i32, i32, i32) {
+/// A time where the person is: seconds, minutes, hours, day, months since
+/// January, years since 1900.
+fn local(time: i64) -> [i32; 9] {
     #[repr(C)]
     #[derive(Default)]
     struct Time {
@@ -477,12 +555,12 @@ fn date(time: i64) -> (i32, i32, i32) {
     }
     let mut t = Time::default();
     unsafe { localtime_r(&time, &mut t) };
-    (t.fields[5] + 1900, t.fields[4] + 1, t.fields[3])
+    t.fields
 }
 
 fn day(time: i64) -> String {
-    let (y, m, d) = date(time);
-    format!("{y}-{m:02}-{d:02}")
+    let [_, _, _, d, m, y, ..] = local(time);
+    format!("{}-{:02}-{d:02}", y + 1900, m + 1)
 }
 
 /// The interface and the app, for the platform's shell to drive.
@@ -517,6 +595,24 @@ impl Shell {
         self.ui.end()
     }
 
+    /// Lists what the page `step` further on would show in `canvas`; false
+    /// when some of that is still to come, None without such a page.
+    #[cfg(feature = "kobo")]
+    pub fn peek(&mut self, step: isize, canvas: &mut draw::Canvas) -> Option<bool> {
+        let app = &self.app;
+        let busy = app.keys.is_some() || app.reading.is_some() || app.device.is_open();
+        if app.reader.is_none() || busy || self.ui.typing() || !self.ui.is_idle() {
+            return None;
+        }
+        std::mem::swap(&mut self.ui.canvas, canvas);
+        self.app.peek = step;
+        self.pass();
+        self.app.peek = 0;
+        std::mem::swap(&mut self.ui.canvas, canvas);
+        self.stale = true;
+        self.app.found.take()
+    }
+
     /// Hands an event to the interface; true when it has to be painted again.
     pub fn event(&mut self, event: Event) -> bool {
         self.ui.now = self.start.elapsed().as_secs_f64();
@@ -545,8 +641,10 @@ impl Shell {
             reader.close(&self.app, &self.ui);
             self.app.reader = Some(reader);
         }
-        // Back from being put aside: another device may have been used.
-        self.app.sync.due = 0.0;
+        if !PAPER {
+            // Back from being put aside: another device may have been used.
+            self.app.sync.due = 0.0;
+        }
     }
 
     /// Whether what is at the top of the window is light (iOS draws there).

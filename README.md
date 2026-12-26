@@ -58,6 +58,7 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 | --- | --- |
 | `src/` | Everything the app does; `main.rs` is the Linux window |
 | `src/ui/`, `src/app/` | The interface toolkit, and the pages and readers made with it |
+| `src/kobo/` | The start of a version for the Kobo Libra Colour; nothing to install yet |
 | `ios/` | The Swift shell |
 | `linux/` | Installer, desktop entry, and a smaller stand-in for one dependency |
 | `assets/` | Icons, and MuPDF's character maps in a packed form |

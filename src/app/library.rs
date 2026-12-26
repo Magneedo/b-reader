@@ -61,6 +61,12 @@ fn when(time: i64) -> String {
     }
 }
 
+const NONE: &str = if PAPER {
+    "No books yet. Sign in to your server in Settings."
+} else {
+    "No books yet. Set your book server in Settings, or add a file."
+};
+
 /// "all 12 books", or that some could not be read.
 pub fn synced(result: Result<usize>) -> String {
     match result {
@@ -128,7 +134,7 @@ impl App {
             let text = if !page.query.text.is_empty() || page.show != 0 {
                 "No books match."
             } else {
-                "No books yet. Set your book server in Settings, or add a file."
+                NONE
             };
             ui.empty(r, icons::MENU_BOOK, text);
         }
@@ -170,10 +176,10 @@ impl App {
             page.load();
             ui.again();
         }
-        if ui.icon_button(wrap.place(40.0), icons::NOTE_ADD, "Add files") {
+        if !PAPER && ui.icon_button(wrap.place(40.0), icons::NOTE_ADD, "Add files") {
             self.pick_files(ui, false);
         }
-        if !ui.phone {
+        if !ui.phone && !PAPER {
             let tip = "Add a folder of pictures as a comic";
             if ui.icon_button(wrap.place(40.0), icons::CREATE_NEW_FOLDER, tip) {
                 self.pick_files(ui, true);
@@ -241,7 +247,7 @@ impl App {
         if tap.focused {
             ui.fill(r, 12.0, ACCENT);
         } else if tap.over || tap.down {
-            ui.fill(r, 12.0, 0x12eeeeee);
+            ui.fill(r, 12.0, HOVER);
         }
         let mut inside = r.inset(6.0, 6.0);
         let place = ui.snap(inside.cut_top(cover));
@@ -249,7 +255,7 @@ impl App {
         ui.say(r, &book.title);
         if let Some(open) = self.library.downloads.get(&book.id) {
             let _ = open;
-            ui.fill(place, 12.0, 0xb3222222);
+            ui.fill(place, 12.0, BACK & 0xffffff | 0xb3000000);
             match opds::progress(book.id) {
                 Some((got, total)) if total > 0 => {
                     let bar = place.center(place.w - 32.0, 6.0);
@@ -272,7 +278,7 @@ impl App {
             let bar = rect(place.x + 10.0, place.bottom() - 11.0, place.w - 20.0, 4.0);
             ui.fill(bar, 2.0, LINE);
             let read = rect(bar.x, bar.y, bar.w * book.progress as f32, 4.0);
-            ui.fill(read, 2.0, ACCENT);
+            ui.fill(read, 2.0, STRONG);
         }
         ui.border(place, 12.0, LINE, BORDER);
         inside.cut_top(6.0);
@@ -298,6 +304,7 @@ impl App {
         match self.pictures.get(&name, Fit::Cover(w, h), load) {
             Some(picture) => ui.picture(r, 12.0, &picture),
             None => {
+                ui.coming |= !self.pictures.failed(&name, Fit::Cover(w, h));
                 let inside = r.inset(10.0, 10.0);
                 let shape = Shape {
                     lines: 5,

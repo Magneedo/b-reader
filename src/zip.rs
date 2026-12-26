@@ -58,6 +58,68 @@ pub fn unpack(data: &[u8], size: usize) -> Option<Vec<u8>> {
     done.then_some(out)
 }
 
+/// Unpacks gzip data as it comes in from the network.
+#[cfg(feature = "kobo")]
+pub struct Unpacker {
+    /// zlib remembers where it is.
+    stream: Box<Stream>,
+    room: Vec<u8>,
+    done: bool,
+}
+
+#[cfg(feature = "kobo")]
+impl Default for Unpacker {
+    fn default() -> Unpacker {
+        let mut stream: Box<Stream> = Box::new(unsafe { std::mem::zeroed() });
+        // 16 more than the largest window: gzip.
+        let size = size_of::<Stream>() as c_int;
+        unsafe { inflateInit2_(&mut *stream, 31, c"1".as_ptr(), size) };
+        Unpacker {
+            stream,
+            room: vec![0; 64 << 10],
+            done: false,
+        }
+    }
+}
+
+#[cfg(feature = "kobo")]
+impl Unpacker {
+    /// Hands what `part` holds to `sink`, until that wants no more: then
+    /// false. None when the data is damaged.
+    pub fn feed(&mut self, part: &[u8], mut sink: impl FnMut(&[u8]) -> bool) -> Option<bool> {
+        let s = &mut *self.stream;
+        (s.next_in, s.avail_in) = (part.as_ptr(), part.len() as c_uint);
+        while !self.done {
+            (s.next_out, s.avail_out) = (self.room.as_mut_ptr(), self.room.len() as c_uint);
+            let (code, full) = (unsafe { inflate(s, 0) }, s.avail_out == 0);
+            // 1: the end; -5: it needs more to go on.
+            if !matches!(code, 0 | 1 | -5) {
+                return None;
+            }
+            self.done = code == 1;
+            let made = self.room.len() - s.avail_out as usize;
+            if made > 0 && !sink(&self.room[..made]) {
+                return Some(false);
+            }
+            if !full && s.avail_in == 0 || code == -5 {
+                break;
+            }
+        }
+        Some(true)
+    }
+
+    pub fn complete(&self) -> bool {
+        self.done
+    }
+}
+
+#[cfg(feature = "kobo")]
+impl Drop for Unpacker {
+    fn drop(&mut self) {
+        unsafe { inflateEnd(&mut *self.stream) };
+    }
+}
+
 pub struct Entry {
     pub name: String,
     pub size: u64,

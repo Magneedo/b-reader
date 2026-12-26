@@ -85,6 +85,12 @@ impl Books {
                 }
                 let kobo = req.header("user-agent").is_some_and(|a| a.eq_ignore_ascii_case("kobo"));
                 let client = if kobo { Client::Kobo } else { Client::Browser };
+                let screen = req.arg("fit").filter(|_| !req.is_post());
+                if let Some(screen) = screen
+                    && let Some(smaller) = self.fitted(&me, number(id)?, format, &screen)?
+                {
+                    return Ok(smaller);
+                }
                 return self.download(req, &me, number(id)?, format, client);
             }
             ["cover" | "thumb_240_240" | "cover_240_240" | "cover_90_90", id] => {

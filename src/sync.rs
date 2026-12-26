@@ -181,7 +181,8 @@ pub fn sign_out() -> Result<()> {
 fn forget() -> Result<()> {
     Ok(db().execute_batch(
         "BEGIN;
-         DELETE FROM settings WHERE key IN ('sync_url', 'sync_user', 'sync_token', 'sync_since', 'synced');
+         DELETE FROM settings WHERE key IN ('sync_url', 'sync_user', 'sync_token', 'sync_since', 'sync_device', 'synced')
+            OR key GLOB 'sent:*' OR key GLOB 'loaded:*';
          DELETE FROM sync; DELETE FROM away; COMMIT;",
     )?)
 }
@@ -209,11 +210,17 @@ pub fn run() -> Result<Vec<String>> {
     let mut changed = vec![];
     sums()?;
     come_home(&mut changed)?;
+    let mut loaded = loaded()?;
     loop {
         let since = db::setting("sync_since").and_then(|s| s.parse().ok());
         let since: i64 = since.unwrap_or(0);
-        let (sent, changes, rest) = waiting()?;
-        let body = json!({"since": since, "clock": clock(), "changes": changes});
+        let (sent, mut changes, rest) = waiting()?;
+        let told: Vec<_> = loaded.drain(..loaded.len().min(MOST)).collect();
+        changes.extend(told.iter().map(|one| one.0.clone()));
+        let rest = rest || !loaded.is_empty();
+        let body = json!({
+            "since": since, "clock": clock(), "changes": changes, "takes": ["send"],
+        });
         let answer = post(&format!("{url}/sync"), &token, body)?;
         let answer: Value = serde_json::from_slice(&answer).context("invalid answer")?;
         let now = answer["now"].as_i64().context("invalid answer")?;
@@ -228,8 +235,20 @@ pub fn run() -> Result<Vec<String>> {
             )?
             .execute(params![one.doc, one.kind, one.id, one.at])?;
         }
+        if let Some(device) = answer["device"].as_str() {
+            let set = "INSERT OR REPLACE INTO settings VALUES ('sync_device', ?)";
+            tx.execute(set, [device])?;
+        }
         for change in news.iter().filter_map(Change::read) {
-            take(&tx, &change, again, &mut changed)?;
+            match &*change.kind {
+                "send" => sent_here(&tx, &change)?,
+                _ => take(&tx, &change, again, &mut changed)?,
+            }
+        }
+        for (_, key, at) in told {
+            // Sent and loaded once more in the meantime: for the next time.
+            let sql = "DELETE FROM settings WHERE key = ? AND CAST(value AS INTEGER) = ?";
+            tx.prepare_cached(sql)?.execute(params![key, at])?;
         }
         if again {
             // Also what was deleted, unless the mark only moved.
@@ -254,12 +273,109 @@ pub fn run() -> Result<Vec<String>> {
     Ok(changed)
 }
 
+// ------------------------------------------------------ books that were sent
+
+/// Notes a book that somebody sent to this device on the server, or took back.
+/// The settings have it as "sent:" and its id there, and once it was loaded as
+/// "loaded:", until the server knows.
+fn sent_here(tx: &Transaction, new: &Change) -> Result<()> {
+    let sql = "SELECT 1 FROM settings WHERE key = 'sync_device' AND value = ?";
+    let here = tx.prepare_cached(sql)?.exists([&new.id])?;
+    let Some(book) = new.doc.strip_prefix("book:").filter(|_| here) else {
+        return Ok(());
+    };
+    if new.value.is_null() {
+        let sql = "DELETE FROM settings WHERE key = 'sent:' || ?";
+        tx.execute(sql, [book])?;
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO settings SELECT 'sent:' || ?1, ?2 WHERE NOT EXISTS
+            (SELECT 1 FROM settings WHERE key = 'loaded:' || ?1 AND CAST(value AS INTEGER) >= ?2)",
+        params![book, new.at],
+    )?;
+    Ok(())
+}
+
+/// The settings whose names begin so: the rest of the name, and the time.
+fn noted(what: &str) -> Result<Vec<(String, i64)>> {
+    let view = view();
+    let sql = "SELECT substr(key, length(?1) + 1), CAST(value AS INTEGER) FROM settings
+               WHERE key GLOB ?1 || '*' ORDER BY 2";
+    let mut stmt = view.prepare_cached(sql)?;
+    let all = stmt.query_map([what], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(all.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What to tell the server about books that were loaded, and the setting that
+/// is done with then, with its time.
+fn loaded() -> Result<Vec<(Value, String, i64)>> {
+    let device = db::setting("sync_device").unwrap_or_default();
+    let all = noted("loaded:")?.into_iter().map(|(book, at)| {
+        let change = json!({
+            "doc": format!("book:{book}"), "kind": "send", "id": device, "at": at, "value": null,
+        });
+        (change, format!("loaded:{book}"), at)
+    });
+    Ok(all.collect())
+}
+
+/// Whether books wait to be loaded.
+pub fn expects() -> bool {
+    account().is_some() && noted("sent:").is_ok_and(|all| !all.is_empty())
+}
+
+/// Loads the books that were sent here, and gives their titles. What fails is
+/// tried again after the next sync.
+pub fn load_sent() -> Result<Vec<String>> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let find = |book: &str| -> Result<Option<(i64, String, bool)>> {
+        let sql = "SELECT id, title, path IS NOT NULL FROM books WHERE remote = ?";
+        let remote = format!("urn:uuid:{book}");
+        let row = view().query_row(sql, [remote], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        Ok(row.optional()?)
+    };
+    let all = noted("sent:")?;
+    let new = all
+        .iter()
+        .any(|(book, _)| !matches!(find(book), Ok(Some(_))));
+    if new {
+        opds::sync()?;
+    }
+    let mut titles = vec![];
+    for (book, at) in &all {
+        // One the catalog does not have is not for this reader.
+        if let Some((id, title, here)) = find(book)? {
+            if !here && opds::download(id).is_err() {
+                continue;
+            }
+            titles.push(title);
+        }
+        let mut db = db();
+        let tx = db.transaction()?;
+        let sql = "DELETE FROM settings WHERE key = ?";
+        tx.execute(sql, [format!("sent:{book}")])?;
+        let at = clock().max(at + 1).to_string();
+        let sql = "INSERT OR REPLACE INTO settings VALUES (?, ?)";
+        tx.execute(sql, [format!("loaded:{book}"), at])?;
+        tx.commit()?;
+    }
+    if !noted("loaded:")?.is_empty() {
+        run()?;
+    }
+    Ok(titles)
+}
+
+/// Whether there is something to send.
+pub fn waits() -> bool {
+    let any = || -> Result<bool> { Ok(view().prepare_cached(WAITING)?.exists([])?) };
+    account().is_some() && any().unwrap_or(false)
+}
+
 /// Sends the last changes when the app ends, for a few seconds at most.
 pub fn last() {
-    let waits = || -> Result<bool> {
-        Ok(account().is_some() && view().prepare_cached(WAITING)?.exists([])?)
-    };
-    if !waits().unwrap_or(false) {
+    if !waits() {
         return;
     }
     let (done, wait) = std::sync::mpsc::channel();

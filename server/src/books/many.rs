@@ -56,6 +56,7 @@ impl Books {
                 self.turn(me, &what[2..], &books, Some(false))?;
                 format!("Done for {n}.")
             }
+            "send" => self.send(me, shelf, &books, Some(true))?.replace("loads it", &format!("loads {n}")),
             "on" | "off" => {
                 let db = self.db()?;
                 let shelf = shelves::editable(&db, me, super::number(shelf)?)?;

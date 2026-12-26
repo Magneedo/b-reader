@@ -24,6 +24,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # The version for Kobo's readers, as far as it goes on a computer.
+      - run: cargo clippy --locked --all-targets --features kobo -- -D warnings
+      - run: cargo test --locked --features kobo
       - run: scripts/package-linux.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

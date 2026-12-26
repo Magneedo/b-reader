@@ -12,23 +12,36 @@ name = "brenreader"
 name = "brenreader"
 path = "src/main.rs"
 
+[[bin]]
+name = "brenreader-kobo"
+path = "src/kobo/main.rs"
+required-features = ["kobo"]
+
+[features]
+# For Kobo's readers: e-ink, and nothing taken from the system.
+kobo = ["dep:libc", "dep:rustls", "dep:webpki-roots"]
+
 [dependencies]
 anyhow = "1"
 image-webp = "0.2"
+libc = { version = "0.2", optional = true }
 mupdf = { version = "0.8", default-features = false, features = ["xps", "base14-fonts"] }
 mupdf-sys = { version = "0.8", default-features = false }
 rusqlite = "0.43"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 swash = { version = "0.2", default-features = false, features = ["std"] }
 unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
+webpki-roots = { version = "1", optional = true }
 
 # iOS has its own SQLite and draws letters itself.
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 rusqlite = { version = "0.43", features = ["bundled"] }
 swash = "0.2"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+# The window; the Kobo's build has none.
+[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
 smithay-clipboard = "=0.7.2" # the version that shares winit's Wayland crates
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
@@ -42,3 +55,13 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# A Kobo has room for a larger program, and a slow processor.
+[profile.kobo]
+inherits = "release"
+
+[profile.kobo.package.brenreader]
+opt-level = 3
+
+[profile.kobo.package.mupdf-sys]
+opt-level = 3

@@ -825,6 +825,13 @@ pub fn thread(f: impl FnOnce() + Send + 'static) -> io::Result<std::thread::Join
     std::thread::Builder::new().stack_size(1 << 20).spawn(f)
 }
 
+/// The same for work with a result, and room for what unpacks pictures.
+pub fn thread_with<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<std::thread::JoinHandle<T>> {
+    std::thread::Builder::new().stack_size(2 << 20).spawn(f)
+}
+
 fn connection(app: &impl App, stream: TcpStream) -> io::Result<()> {
     // Unix sockets do not know this and need not.
     let _ = stream.set_nodelay(true);

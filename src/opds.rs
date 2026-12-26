@@ -362,6 +362,8 @@ pub fn download(id: i64) -> Result<()> {
         .filter_map(|(kind, url)| format(kind).map(|(rank, ext)| (rank, ext, url)))
         .min()
         .context("the server offers no format this app reads")?;
+    #[cfg(feature = "kobo")]
+    let url = &fitted(url, extension);
     let dir = db::data_dir().join("books");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{id}.{extension}"));
@@ -435,6 +437,17 @@ pub fn download(id: i64) -> Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// A brenReader Server makes the pages of comics as large as this screen.
+#[cfg(feature = "kobo")]
+fn fitted(url: &str, extension: &str) -> String {
+    let server = db::setting("sync_url").and_then(|s| address::origin(&s));
+    let ours = server.is_some() && server == address::origin(url);
+    match matches!(extension, "cbz" | "cbr") && ours && !url.contains('?') {
+        true => format!("{url}?fit=1264x1680"),
+        false => url.into(),
+    }
 }
 
 /// Removes download files a crashed attempt left behind (older than a day).
