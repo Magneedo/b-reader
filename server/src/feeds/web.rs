@@ -17,6 +17,7 @@ use crate::accounts::Me;
 use crate::add;
 use crate::html::esc;
 use crate::http::{self, Form, Req, Res, Status};
+use crate::sync::Change;
 use crate::time::{self, Date};
 use crate::util;
 use crate::web::{self, At, act, empty, icon, icon_link, menu, said, segments};
@@ -544,10 +545,54 @@ fn read(here: &Here, req: &Req) -> Result<Res> {
     Ok(Res::redirect(way.at("/feeds", &[("undo", &at.to_string()), ("n", &n.to_string())])))
 }
 
+/// What the setting is called that shows a feed's articles with the text from
+/// their own pages, here and in the apps.
+const FULL: &str = "fulltext:feed/";
+
+/// Whether a feed's articles are shown so. Without the setting it counts
+/// whether the texts are fetched along with the feed.
+pub fn loads_full(here: &Here, feed: &Feed) -> Result<bool> {
+    let Some(me) = here.me else { return Ok(false) };
+    let kept = crate::server().sync.setting(me, &format!("{FULL}{}", feed.id))?;
+    Ok(kept.map_or(feed.attrs.get("readable").yes(), |on| on == "1"))
+}
+
+pub fn load_full(me: &Me, feed: i64, on: bool) -> Result<()> {
+    let (name, value) = (format!("{FULL}{feed}"), if on { "1" } else { "0" });
+    match crate::server().sync.setting(me, &name)?.as_deref() == Some(value) {
+        true => Ok(()),
+        false => crate::server().set(me, &name, value),
+    }
+}
+
+/// Who no longer wants a feed's full texts, on any device, does not get them
+/// along with the feed either.
+pub fn told(me: &Me, news: &[Change]) -> Result<()> {
+    let off = news.iter().filter(|n| n.kind == "setting" && n.value != "1");
+    let off: Vec<i64> = off.filter_map(|n| n.id.strip_prefix(FULL)?.parse().ok()).collect();
+    if off.is_empty() {
+        return Ok(());
+    }
+    let Some(user) = crate::server().feeds.user(&me.feeds)? else { return Ok(()) };
+    let db = user.db();
+    for id in off {
+        let feed = store::feed_by_id(&db, id)?.filter(|f| f.attrs.get("readable").yes());
+        if let Some(mut feed) = feed {
+            feed.attrs.put("readable", Val::Null);
+            store::save_feed(&db, &mut feed)?;
+        }
+    }
+    Ok(())
+}
+
 /// Read, unread, star or unstar, for one article or several.
 fn mark(here: &Here, req: &Req) -> Result<Res> {
     let args = Args(req.args());
     let ids: Vec<i64> = args.all("id").iter().take(1000).filter_map(|id| id.parse().ok()).collect();
+    if let what @ ("full" | "short") = args.get("do") {
+        load_full(here.mine()?, args.int("feed"), what == "full")?;
+        return Ok(Res::redirect(back(&args)));
+    }
     let db = here.site.user.db();
     match args.get("do") {
         what @ ("read" | "unread") => _ = store::mark_read(&db, &ids, what == "read")?,

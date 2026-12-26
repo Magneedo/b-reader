@@ -49,6 +49,7 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
             app.accounts.remember(me, "square", *what == "square")?;
             Ok(Res::redirect("/settings#look"))
         }
+        ["menu", name, what] if post => web::change_menu(me, name, what),
         ["licenses"] => {
             let body = title("Licenses", "/settings#about")
                 + &format!(
@@ -206,6 +207,12 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
         corner("rounded", "Rounded", !square),
         corner("square", "Square", square)
     );
+    add!(
+        out,
+        "<section class=\"box\" id=\"menu\"><h2>Menu</h2>\
+         <p class=\"dim\">The first one is shown when brenReader starts. It is the same in the apps.</p>{}</section>",
+        web::Menu::of(Some(me))?.rows()
+    );
     if me.admin {
         out += "<section class=\"box\" id=\"server\"><h2>Server</h2><ul class=\"rows\">";
         for (to, name, words) in [
@@ -225,7 +232,9 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
          <a class=\"button\" href=\"https://github.com/Magneedo/brenReader\" rel=\"noreferrer\">Source code</a></div></section>",
         env!("CARGO_PKG_VERSION")
     );
-    Ok(page(me, "Settings", &out))
+    let body = format!("<header class=\"bar top\"><h1>Settings</h1></header><div class=\"page\">{out}</div>");
+    let files = &crate::books::pages::FILES;
+    Ok(web::page_with(Some(me), At::Settings, "Settings", &body, "", files))
 }
 
 /// Takes over the own account's form; gives what is wrong.

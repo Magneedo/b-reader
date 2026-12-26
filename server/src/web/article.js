@@ -52,7 +52,7 @@
 	}
 
 	if (article.dataset.doc) {
-		const { doc, now, color, marks } = article.dataset;
+		const { doc, now, color, marks, place } = article.dataset;
 		const all = Marks({ root: text, doc, now: +now, color, all: JSON.parse(marks) });
 		const acts = Picked(document, all);
 		keys.h = acts.Highlight;
@@ -73,7 +73,42 @@
 		const list = $("#marks");
 		add.hidden = list.hidden = false;
 		add.onclick = keys.b = () => (r => (r ? all.bookmark(r) : say("There is no text here.")))(here());
-		list.onclick = keys.m = () => all.list(value => (r => r && scrollBy(0, r.top - 90))(all.place(value)));
+		const go = value => (r => r && scrollBy({ top: r.top - 90, behavior: "instant" }))(all.place(value));
+		list.onclick = keys.m = () => all.list(go);
+
+		// It goes on where reading stopped, on any device. Only who scrolls reads.
+		let { at = 0, value = null } = JSON.parse(place) || {};
+		let touched = false, wait = 0;
+		const back = () => touched || !value || go(value);
+		if (value) history.scrollRestoration = "manual";
+		back();
+		addEventListener("load", back);
+		for (const what of ["wheel", "touchmove", "pointerdown", "keydown"])
+			addEventListener(what, () => (touched = true), { passive: true, once: true });
+		const keep = () => {
+			if (!wait) return;
+			clearTimeout(wait);
+			wait = 0;
+			// Nothing to go back to at the start, or once all was read. Between
+			// words, as on a large picture, the last place stays.
+			const room = document.documentElement.scrollHeight - innerHeight;
+			const between = scrollY > 80 && scrollY < room * 0.99;
+			const range = between && here();
+			const now = range ? all.spot(range) : null;
+			if (between && !now || now?.q === value?.q) return;
+			value = now;
+			at = Math.max(Date.now(), at + 1);
+			const changes = [{ doc, kind: "place", id: "", at, value }];
+			const body = JSON.stringify({ since: +article.dataset.now, clock: Date.now(), changes });
+			fetch("/sync", { method: "POST", body, keepalive: true }).catch(() => {});
+		};
+		addEventListener("scroll", () => {
+			if (!touched) return;
+			clearTimeout(wait);
+			wait = setTimeout(keep, 1500);
+		}, { passive: true });
+		document.addEventListener("visibilitychange", () => document.hidden && keep());
+		addEventListener("pagehide", keep);
 	}
 
 	// The bar goes while one reads on and comes when one goes back.

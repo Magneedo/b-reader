@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use super::conf::Val;
 use super::fetch::Which;
 use super::store::{self, Category, Feed, Of, Pick};
-use super::web::{Here, Way, ago, articles, date, fetched, form, gist, head, text};
+use super::web::{Here, Way, ago, articles, date, fetched, form, gist, head, load_full, loads_full, text};
 use super::{Args, escape, manage, place, plain, share};
 use crate::add;
 use crate::html::esc;
@@ -67,9 +67,13 @@ pub fn act(here: &Here, req: &mut Req, path: &[&str]) -> Result<Res> {
                 feed.name = escape(form.get("name").trim());
             }
             feed.category = home(here, &form)?;
-            feed.attrs.put("readable", form.has("readable").then_some(true));
+            let full = form.has("readable");
+            feed.attrs.put("readable", full.then_some(true));
             match manage::subscribe(here.app, user, feed) {
-                Ok(id) => Ok(said(format!("/feeds?get=f_{id}&show=all"), "Added.")),
+                Ok(id) => {
+                    load_full(here.mine()?, id, full)?;
+                    Ok(said(format!("/feeds?get=f_{id}&show=all"), "Added."))
+                }
                 Err(e) => subscribe(here, req, &format!("{e}")),
             }
         }
@@ -533,7 +537,7 @@ fn edit(here: &Here, id: i64, trouble: &str) -> Result<Res> {
     out += &check("silent", "Pause: do not fetch it", f.ttl < 0);
     out += "</section>";
 
-    let mut full = check("readable", "Always load the full text", a.get("readable").yes());
+    let mut full = check("readable", "Always load the full text", loads_full(here, &f)?);
     full += "<p class=\"dim\">For feeds that only send a summary. brenReader finds the text on the page, or takes what these CSS selectors name.</p>";
     full += &field("path", "Selector of the text", &plain(&f.path), " spellcheck=\"false\"");
     full += &field(
@@ -625,8 +629,10 @@ fn keep_feed(here: &Here, id: i64, form: &Form) -> Result<&'static str> {
     let user = form.get("user").trim();
     f.auth = if user.is_empty() { String::new() } else { format!("{user}:{word}") };
 
+    let full = form.has("readable");
+    load_full(here.mine()?, id, full)?;
     let a = &mut f.attrs;
-    a.put("readable", form.has("readable").then_some(true));
+    a.put("readable", full.then_some(true));
     for name in ["path_entries_filter", "content_action"] {
         let new = form.get(name).trim();
         if new != a.get(name).str() {

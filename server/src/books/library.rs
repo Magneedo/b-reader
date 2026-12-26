@@ -299,11 +299,16 @@ impl Group {
         }
     }
 
-    /// The name of one member; languages also go by their code.
+    /// The name of one member, if it has books this person may see; languages
+    /// also go by their code.
     pub fn name(&self, db: &Connection, me: &Me, id: &str) -> Result<Option<String>> {
         let (names, name, key) =
             (self.names, self.name, if self.names == self.link { "format" } else { "id" });
-        let sql = format!("SELECT CAST({name} AS TEXT) FROM {names} WHERE {key} = :x OR {name} = :x LIMIT 1");
+        let (books, scope) = (self.books(id), me.scope(true));
+        let sql = format!(
+            "SELECT CAST({name} AS TEXT) FROM {names} WHERE ({key} = :x OR {name} = :x)
+             AND EXISTS (SELECT 1 FROM books b WHERE {books} AND {scope}) LIMIT 1"
+        );
         let found = rows(db, &sql, me, &[(":x", &id)], |r| r.get::<_, String>(0))?;
         Ok(found.first().map(|n| self.label(n)))
     }

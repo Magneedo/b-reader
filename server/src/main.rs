@@ -103,7 +103,7 @@ impl Server {
         match first {
             "" => {
                 let feeds = me.is_some() || self.feeds.system()?.get("allow_anonymous").yes();
-                Ok(Res::redirect(if feeds { "/feeds" } else { "/library" }))
+                Ok(Res::redirect(if feeds { web::Menu::of(me)?.start() } else { "/library" }))
             }
             "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
             "feeds" => feeds::web::serve(req, me).map_err(|e| {
@@ -125,8 +125,9 @@ impl Server {
         let words = req.arg("q").or(req.arg("query")).unwrap_or_default();
         let words = words.trim();
         let mut out = format!(
-            "<div class=\"bar\"><form role=\"search\"><label class=\"search\">{}<input type=\"search\" name=\"q\" value=\"{}\" \
-             placeholder=\"Search books and articles\" aria-label=\"Search books and articles\" maxlength=\"200\"{}></label></form></div>",
+            "<header class=\"bar top\"><h1>Search</h1></header>\
+             <form role=\"search\" class=\"find\"><label class=\"search\">{}<input type=\"search\" name=\"q\" value=\"{}\" \
+             placeholder=\"Search books and articles\" aria-label=\"Search books and articles\" maxlength=\"200\"{}></label></form>",
             web::icon("search"),
             html::esc(words),
             if words.is_empty() { " autofocus" } else { "" }
@@ -151,7 +152,18 @@ impl Server {
     /// Takes in what happened here, for all devices of this account.
     pub fn apply(&self, me: &Me, changes: &[Change]) -> Result<()> {
         let news = self.sync.apply(me, changes)?.taken;
-        self.books.told(me, &news)
+        self.told(me, &news)
+    }
+
+    /// What else follows from changes.
+    pub fn told(&self, me: &Me, news: &[Change]) -> Result<()> {
+        self.books.told(me, news)?;
+        feeds::web::told(me, news)
+    }
+
+    /// Changes a setting that goes with the account.
+    pub fn set(&self, me: &Me, id: &str, value: &str) -> Result<()> {
+        self.apply(me, &[self.sync.reset(me, id, value)?])
     }
 
     /// Makes an account with a place on both sides, or says why not.

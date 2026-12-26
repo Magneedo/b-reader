@@ -473,9 +473,11 @@ impl Books {
     pub fn told(&self, me: &accounts::Me, news: &[Change]) -> Result<()> {
         let news: Vec<&Change> =
             news.iter().filter(|n| n.kind == "finished" && n.doc.starts_with("book:")).collect();
-        let Some(me) = self.who(Some(me))?.filter(|m| !news.is_empty() && !m.user.guest()) else {
+        // Who changes a setting may have the library open.
+        if news.is_empty() {
             return Ok(());
-        };
+        }
+        let Some(me) = self.who(Some(me))?.filter(|m| !m.user.guest()) else { return Ok(()) };
         let db = self.db()?;
         for one in news {
             let sql = "SELECT id FROM books WHERE uuid = ?";

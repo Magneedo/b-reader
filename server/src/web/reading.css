@@ -86,6 +86,12 @@ mark.noted { border-bottom: 2px solid currentColor; }
 #reading .segments :checked + span { background: var(--accent); color: #eeeeee; }
 #reading .segments :focus-visible + span { outline: 2px solid var(--text); outline-offset: -3px; }
 #reading noscript { display: block; padding-bottom: 8px; }
+.reading #bar .always button { justify-content: space-between; min-height: 64px; }
+.always small { display: block; }
+.always i { position: relative; flex: none; width: 52px; height: 32px; border: 2px solid var(--line); border-radius: 16px; }
+.always i::after { content: ""; position: absolute; left: 6px; top: 6px; width: 16px; height: 16px; border-radius: 50%; background: var(--dim); }
+.always [aria-pressed="true"] i { border-color: var(--text); background: var(--accent); }
+.always [aria-pressed="true"] i::after { left: 22px; top: 2px; width: 24px; height: 24px; background: var(--text); }
 
 @media (max-width: 479px) {
 	.reading #bar { gap: 0; }

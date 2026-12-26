@@ -1,8 +1,11 @@
 //! The library: covers with a search, filters and orders, names to filter by,
 //! and one book.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use rusqlite::ToSql;
+use serde_json::{Value, json};
 
 use super::library::{self, Book, GROUPS, Group, What};
 use super::people::{DOWNLOAD, EDIT, UPLOAD, VIEW};
@@ -12,7 +15,7 @@ use super::shelves::{self, Shelf};
 use super::{Books, Db, Me, languages};
 use crate::html::esc;
 use crate::http::{Req, Res, Status};
-use crate::web::{self, At, act, icon, icon_link, menu, segments};
+use crate::web::{self, At, act, icon, icon_link, menu, segments, title_menu};
 use crate::{add, clean, time, util};
 
 pub const FILES: [(&str, &str, &[u8]); 2] = [
@@ -23,13 +26,13 @@ pub const FILES: [(&str, &str, &[u8]); 2] = [
 pub const KEYS: [(&str, &str); 3] = [
     ("Arrows, Enter", "Choose and open a book"),
     ("x", "Book details and actions"),
-    ("s", "Select several books"),
+    ("s", "Books or series"),
 ];
 
 /// Name in addresses, words, SQL. Those with an "own" need an account.
 const SORTS: [(&str, &str, &str); 11] = [
     ("recent", "Recently read", "r.at DESC NULLS LAST, b.timestamp DESC"),
-    ("new", "Newest first", "b.timestamp DESC"),
+    ("new", "Recently added", "b.timestamp DESC"),
     ("title", "Title", "b.sort"),
     ("author", "Author", "b.author_sort, s.name, b.series_index"),
     ("series", "Series", "s.name IS NULL, s.sort, b.series_index"),
@@ -47,7 +50,7 @@ const SORTS: [(&str, &str, &str); 11] = [
 
 /// Which books: name in addresses, words, whether it needs an account.
 const SHOWS: [(&str, &str, bool); 7] = [
-    ("", "All", false),
+    ("", "All books", false),
     ("reading", "Reading", true),
     ("finished", "Finished", true),
     ("favorites", "Favorites", true),
@@ -55,6 +58,92 @@ const SHOWS: [(&str, &str, bool); 7] = [
     ("downloaded", "Downloaded by me", true),
     ("archived", "Archived", true),
 ];
+
+/// How somebody wants to see the library, on every device: the setting
+/// "library", with the names the apps have for the orders.
+#[derive(Default, PartialEq, Clone)]
+struct Kept {
+    sort: String,
+    series: bool,
+}
+
+/// The orders that the apps have too: here, there.
+const SHARED: [(&str, &str); 5] =
+    [("recent", "recent"), ("new", "added"), ("title", "title"), ("author", "author"), ("series", "series")];
+
+impl Kept {
+    fn of(me: &Me) -> Result<Kept> {
+        let Some(account) = &me.account else { return Ok(Kept::default()) };
+        let kept = crate::server().sync.setting(account, "library")?;
+        let kept: Value = kept.and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default();
+        Ok(Kept {
+            sort: kept["sort"].as_str().unwrap_or_default().into(),
+            series: kept["series"].as_bool().unwrap_or(false),
+        })
+    }
+
+    /// The order the web app shows by itself: one that only it has comes first.
+    fn sort(&self, me: &Me) -> String {
+        // "published:title" counts until the shared one is no longer "title".
+        let own = me.account.as_ref().map(|a| a.look("sort")).unwrap_or_default();
+        let (own, over) = own.as_str().map_or(("", "?"), |own| own.split_once(':').unwrap_or((own, "")));
+        let shared = SHARED.iter().find(|s| s.1 == self.sort).map(|s| s.0);
+        (over == self.sort).then_some(own).or(shared).unwrap_or("recent").into()
+    }
+
+    /// Takes over what was chosen, and tells the other devices.
+    fn choose(&mut self, me: &Me, sort: Option<&str>, series: Option<bool>) -> Result<()> {
+        let Some(account) = &me.account else { return Ok(()) };
+        let old = self.clone();
+        let shared = SHARED.iter().find(|s| Some(s.0) == sort);
+        if let Some(shared) = shared {
+            self.sort = shared.1.into();
+        }
+        self.series = series.unwrap_or(self.series);
+        let own = match sort {
+            Some(own @ ("published" | "old")) => Some(format!("{own}:{}", self.sort)),
+            _ => shared.map(|s| s.0.to_string()),
+        };
+        if let Some(own) = own.filter(|own| account.look("sort") != own.as_str()) {
+            crate::server().accounts.remember(account, "sort", own)?;
+        }
+        if *self != old {
+            let value = json!({ "sort": self.sort, "series": self.series });
+            crate::server().set(account, "library", &value.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+/// The books of a series, as one.
+struct Stack {
+    /// The one to read next, or the first.
+    front: Book,
+    books: usize,
+    finished: usize,
+}
+
+/// Puts the books of each series together, where its first one is.
+fn stacks(books: Vec<Book>) -> Vec<Stack> {
+    let mut at: HashMap<i64, usize> = HashMap::new();
+    let mut all: Vec<Stack> = vec![];
+    for book in books {
+        let Some(id) = book.series.as_ref().map(|s| s.id) else { continue };
+        let done = (book.read == 1) as usize;
+        let Some(stack) = at.get(&id).map(|i| &mut all[*i]) else {
+            at.insert(id, all.len());
+            all.push(Stack { front: book, books: 1, finished: done });
+            continue;
+        };
+        stack.books += 1;
+        stack.finished += done;
+        let rank = |b: &Book| (b.read == 1, b.index);
+        if rank(&book) < rank(&stack.front) {
+            stack.front = book;
+        }
+    }
+    all
+}
 
 /// Words for one name of a group, for lists of filters.
 const ONE: [(&str, &str); 7] = [
@@ -164,28 +253,42 @@ impl Books {
         };
         let asked = Asked::read(&look, me)?;
 
-        // The order: from the address, or as chosen the last time.
-        let kept = me.account.as_ref().map(|a| a.look("sort")).unwrap_or_default();
+        // What is asked for in the address, or as chosen the last time.
+        let mut kept = Kept::of(me)?;
+        let select = !look.get("select").is_empty() && !guest;
+        let mut narrow: Vec<String> = GROUPS.iter().map(|g| format!("by_{}", g.key)).collect();
+        narrow.extend(super::search::words(me).into_iter().map(|w| w.0));
+        narrow.retain(|name| !look.get(name).is_empty());
+        let narrowed = shelf.is_some() || !narrow.is_empty();
+        // A series that was opened has its name at the top.
+        let id = look.get("by_series");
+        let alone = shelf.is_none() && narrow == ["by_series"] && look.get("show").is_empty();
+        let open = match alone && id != "-1" {
+            true => Some(Group::of("series").ok_or(Status(404))?.name(&db, me, id)?.ok_or(Status(404))?),
+            false => None,
+        };
+        let view = Some(look.get("view")).filter(|v| matches!(*v, "books" | "series")).map(|v| v == "series");
+        let series = !narrowed && !select && view.unwrap_or(kept.series);
         let fits = |s: &&(&str, &str, &str)| match s.0 {
             "recent" => !guest,
             "shelf" => shelf.is_some(),
             _ => true,
         };
         let find = |key: &str| SORTS.iter().filter(fits).find(|s| s.0 == key);
-        let sort = match (find(look.get("sort")), &shelf) {
-            (Some(sort), _) => {
-                if let Some(account) = me.account.as_ref().filter(|_| {
-                    kept != sort.0 && !matches!(sort.0, "random" | "shelf" | "popular" | "rating")
-                }) {
-                    crate::server().accounts.remember(account, "sort", sort.0)?;
-                }
-                sort
-            }
+        let asked_sort = find(look.get("sort"));
+        kept.choose(me, asked_sort.map(|s| s.0), view.filter(|_| !narrowed))?;
+        let sort = match (asked_sort, &shelf) {
+            (Some(sort), _) => sort,
             (None, Some(_)) => find("shelf").unwrap_or(&SORTS[1]),
             (None, None) => {
                 let usual = if look.get("by_series").is_empty() { "" } else { "series" };
-                find(usual).or(find(kept.as_str().unwrap_or("recent"))).unwrap_or(&SORTS[1])
+                find(usual).or(find(&kept.sort(me))).unwrap_or(&SORTS[1])
             }
+        };
+        let sort = match sort.0 {
+            "recent" | "new" | "author" => sort,
+            _ if series => find("title").unwrap_or(sort),
+            _ => sort,
         };
         let mut join = String::new();
         if shelf.is_some() {
@@ -202,6 +305,23 @@ impl Books {
         let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
         let archived = asked.archived || shelf.is_some();
         let what = What { join: &join, filter: &asked.filter, args: &args, archived };
+        let mut out = bar(me, &look, sort.0, series, narrowed, open.as_deref());
+        if series {
+            let filter = format!("{} AND s.id IS NOT NULL", asked.filter);
+            let mut books =
+                library::list(&db, me, &What { filter: &filter, ..what }, sort.2, i64::MAX, 0, false)?;
+            library::mark(&db, me, &mut books)?;
+            let mut all = stacks(books);
+            if sort.0 == "title" {
+                all.sort_by_cached_key(|s| s.front.series.as_ref().map(|s| filed(&s.name)));
+            }
+            out += &piles(&all);
+            if all.is_empty() {
+                out += &web::empty("menu-book", "No series here.");
+            }
+            out += &web::keys(&KEYS);
+            return Ok(self::page(me, "Library", &out));
+        }
         let total = library::count(&db, me, &what)?;
         let per = me.set.per_page;
         let pages = ((total + per - 1) / per).max(1);
@@ -209,10 +329,11 @@ impl Books {
         let mut books = library::list(&db, me, &what, sort.2, per, (page - 1) * per, false)?;
         library::mark(&db, me, &mut books)?;
 
-        let select = !look.get("select").is_empty() && !guest;
-        let mut out = bar(me, &look, sort.0, guest);
-        let filters = self.filters(&db, me, &look, shelf.as_ref())?;
-        let plain = filters.is_empty() && look.get("show").is_empty();
+        let filters = match open {
+            Some(_) => String::new(),
+            None => self.filters(&db, me, &look, shelf.as_ref())?,
+        };
+        let plain = !narrowed && look.get("show").is_empty() && look.get("q").is_empty();
         out += &filters;
         if books.is_empty() {
             let words = if !plain {
@@ -287,9 +408,7 @@ impl Books {
                 all.push((name, format!("{words}: {}", util::cut(value, 40))));
             }
         }
-        if let Some((_, words, _)) = SHOWS[4..].iter().find(|s| s.0 == look.get("show")) {
-            all.push(("show".into(), words.to_string()));
-        }
+
         let mut out = String::new();
         if all.is_empty() && shelf.is_none() {
             return Ok(out);
@@ -609,57 +728,107 @@ fn state(b: &Book) -> Option<String> {
     Some(state)
 }
 
-/// Search, what to show, order, filters, shelves and new books.
-fn bar(me: &Me, look: &Look, sort: &str, guest: bool) -> String {
-    let mut out = format!(
-        "<div class=\"bar\"><form role=\"search\">{}<label class=\"search\"><span class=\"off\">Search books</span>{}\
-         <input type=\"search\" name=\"q\" value=\"{}\" placeholder=\"Search books\"></label></form>",
-        look.hidden(&["q", "select"]),
-        icon("search"),
-        esc(look.get("q"))
-    );
+/// Which books, books or series, order, new books and more; then the search.
+/// `open`: the name of the series that is shown.
+fn bar(me: &Me, look: &Look, sort: &str, series: bool, narrowed: bool, open: Option<&str>) -> String {
+    let guest = me.user.guest() || me.account.is_none();
     let show = look.get("show");
-    if !guest {
-        let all: Vec<_> = SHOWS[..4].iter().map(|s| (s.1, look.with("show", s.0), s.0 == show)).collect();
-        out += &segments("Which books", &all);
-    }
+    let mut out = String::from("<header class=\"bar top\">");
     let item = |to: &str, name: &str, words: &str, on: bool| {
         let on = if on { " aria-current=\"true\"" } else { "" };
         let drawing = if name.is_empty() { String::new() } else { icon(name) };
         format!("<a href=\"{}\"{on}>{drawing}{words}</a>", esc(to))
     };
+    let shown = SHOWS.iter().find(|s| s.0 == show).unwrap_or(&SHOWS[0]).1;
+    if let Some(name) = open {
+        out += &icon_link("/library", "arrow-back", "All series");
+        add!(out, "<h1 class=\"line\">{}</h1>", esc(name));
+    } else if guest {
+        add!(out, "<h1 class=\"line\">{shown}</h1>");
+    } else {
+        let all = SHOWS.iter().map(|s| item(&look.with("show", s.0), "", s.1, s.0 == show));
+        out += &title_menu(shown, &all.collect::<String>());
+    }
+    out += "<span class=\"grow\"></span>";
+    if open.is_none() {
+        let all = Look(look.0.iter().filter(|a| a.0 != "select").cloned().collect());
+        let to = |view: &str| match narrowed {
+            true => format!("/library?view={view}"),
+            false => all.with("view", view),
+        };
+        out += &segments(
+            "Books or series",
+            &[("Books", to("books"), !series), ("Series", to("series"), series)],
+        );
+    }
     let mut list = String::new();
     for (key, words, _) in SORTS {
-        if (key == "recent" && guest) || (key == "shelf" && look.get("shelf").is_empty()) {
+        if (key == "recent" && guest)
+            || (key == "shelf" && look.get("shelf").is_empty())
+            || series && !matches!(key, "recent" | "new" | "title" | "author")
+        {
             continue;
         }
         list += &item(&look.with("sort", key), "", words, key == sort);
     }
     out += &menu("sort", "Sort", &list);
-    let mut list = String::new();
-    for g in &GROUPS {
-        list += &item(&format!("/library/by/{}", g.key), "", g.title, false);
-    }
-    for (key, words, _) in SHOWS[4..].iter().filter(|_| !guest) {
-        list += &item(&look.with("show", key), "", words, *key == show);
-    }
-    let fields = look.with("select", "").replacen("/library", "/library/fields", 1);
-    list += &item(&fields, "", "Search by fields…", false);
-    out += &menu("filter", "Filter", &list);
-    out += &icon_link("/library/shelves", "bookmarks", "Shelves");
-    if !guest {
-        let on = !look.get("select").is_empty();
-        let link = icon_link(
-            &look.with("select", if on { "" } else { "1" }),
-            "done-all",
-            "Select several books (s)",
-        );
-        out += &if on { link.replacen("\"icon\"", "\"icon on\"", 1) } else { link };
-    }
     if me.set.uploading && me.user.may(UPLOAD) {
         out += &icon_link("/library/add", "note-add", "Add files");
     }
-    out + "</div>"
+    let mut list = String::new();
+    let on = !look.get("select").is_empty();
+    if !guest {
+        let to = look.with("select", if on { "" } else { "1" });
+        list += &item(&to, "done-all", "Select several books", on);
+    }
+    list += &item("/library/shelves", "bookmarks", "Shelves", false);
+    let fields = look.with("select", "").replacen("/library", "/library/fields", 1);
+    list += &item(&fields, "tune", "Search by fields…", false);
+    for g in &GROUPS {
+        list += &item(&format!("/library/by/{}", g.key), "filter", g.title, false);
+    }
+    out += &menu("more-vert", "More", &list);
+    add!(
+        out,
+        "</header><form role=\"search\" class=\"find\">{}<label class=\"search\"><span class=\"off\">Search books</span>{}\
+         <input type=\"search\" name=\"q\" value=\"{}\" placeholder=\"Search books\"></label></form>",
+        look.hidden(&["q", "select"]),
+        icon("search"),
+        esc(look.get("q"))
+    );
+    out
+}
+
+/// What a series is sorted by: "The Expanse" is under E.
+fn filed(name: &str) -> String {
+    let name = library::plain(name);
+    let rest = ["the ", "an ", "a "].iter().find_map(|a| name.strip_prefix(a));
+    rest.unwrap_or(&name).to_string()
+}
+
+/// Series as piles of books.
+fn piles(all: &[Stack]) -> String {
+    let mut out = String::from("<ul class=\"books\">");
+    for (n, stack) in all.iter().enumerate() {
+        let Some(series) = &stack.front.series else { continue };
+        let lazy = if n < 12 { "" } else { " loading=\"lazy\"" };
+        let more = if stack.books > 2 { " more" } else { "" };
+        let done = match stack.finished == stack.books {
+            true => {
+                format!("<span class=\"mark\">{}<span class=\"off\">Finished</span></span>", icon("done"))
+            }
+            false => String::new(),
+        };
+        add!(
+            out,
+            "<li><a href=\"/library?by_series={}\"><span class=\"cover pile{more}\">{}{done}</span><b>{}</b><i>{}</i></a></li>",
+            series.id,
+            cover(&stack.front, "md", lazy),
+            esc(&series.name),
+            count(stack.books as i64)
+        );
+    }
+    out + "</ul>"
 }
 
 /// Covers with title and author; `series`: with the number in the series.
@@ -681,10 +850,14 @@ fn grid(me: &Me, books: &[Book], series: bool) -> String {
         }
         add!(out, "</span><b>{}</b><i>", esc(&b.title));
         if series {
-            add!(out, "{} · ", library::float(b.index));
+            add!(out, "Book {}", library::float(b.index));
         }
         let all = b.ordered();
-        let most = if me.set.authors_max == 0 { all.len() } else { me.set.authors_max };
+        let most = match me.set.authors_max {
+            _ if series => 0,
+            0 => all.len(),
+            most => most,
+        };
         for (n, a) in all.iter().take(most).enumerate() {
             add!(out, "{}{}", if n > 0 { ", " } else { "" }, esc(&library::shown(&a.name)));
         }

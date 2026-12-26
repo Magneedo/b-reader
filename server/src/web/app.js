@@ -48,6 +48,21 @@ document.addEventListener("submit", e => {
 	yes.focus();
 });
 
+// Passwords can be looked at while they are typed.
+document.querySelectorAll("button.show").forEach(button => {
+	const field = $("input", button.parentElement);
+	button.hidden = false;
+	button.onclick = () => {
+		const shown = field.type === "password";
+		field.type = shown ? "text" : "password";
+		button.setAttribute("aria-pressed", shown);
+		button.title = shown ? "Hide the password" : "Show the password";
+		button.setAttribute("aria-label", button.title);
+	};
+	// It is a password again when it is sent, so the browser keeps it as one.
+	field.form?.addEventListener("submit", () => (field.type = "password"));
+});
+
 // Fields that act at once: <select data-now>
 document.addEventListener("change", e => e.target.dataset.now !== undefined && e.target.form.requestSubmit());
 
@@ -60,7 +75,7 @@ const keys = {
 	"?": () => {
 		const all = make("dl", "");
 		const add = (key, what) => all.append(make("dt", key), make("dd", what));
-		add("1  2  3  4", "Feeds, Library, Search, Settings");
+		add("1  2  3  4", "The pages, in the order of the menu");
 		add("/", "Search this page");
 		add("Esc", "Leave the search field");
 		all.append(...($("#keys")?.cloneNode(true).children || []));
