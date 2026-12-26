@@ -1,6 +1,7 @@
 //! Light, battery, clock and sleep.
 
 use std::fs;
+use std::process::Command;
 
 use anyhow::{Context, Result};
 
@@ -79,4 +80,16 @@ pub fn suspend(alarm: Option<i64>, wakes: Option<String>) -> Result<()> {
         write(WAKES, &wakes)?;
     }
     write("/sys/power/state", "mem")
+}
+
+/// Sets the clock, and the one that runs on while the reader is off.
+pub fn set_clock(at: i64) {
+    trace(|| format!("the clock should say {at}"));
+    let time = libc::timespec {
+        tv_sec: at as _,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &time) } == 0 {
+        let _ = Command::new("hwclock").args(["-w", "-u"]).status();
+    }
 }

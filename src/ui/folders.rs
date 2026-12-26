@@ -11,7 +11,11 @@ use super::text::map;
 /// A font file and the font's number in it.
 pub type Found = (String, u32);
 
-const FOLDERS: [&str; 2] = ["/mnt/onboard/fonts", "/usr/share/fonts"];
+const FOLDERS: [&str; 3] = [
+    "/mnt/onboard/fonts",
+    "/usr/share/fonts",
+    "/usr/local/Trolltech/QtEmbedded-4.6.2-arm/lib/fonts",
+];
 
 /// What stands behind the names every book uses, the best one first.
 const USUAL: [(&str, &[&str]); 3] = [

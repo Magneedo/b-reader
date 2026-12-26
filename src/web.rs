@@ -4,12 +4,13 @@
 use std::cell::RefCell;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
-use rustls::pki_types::ServerName;
+use rustls::pki_types::{ServerName, UnixTime};
+use rustls::time_provider::TimeProvider;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use crate::address;
@@ -23,6 +24,7 @@ const QUIET: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(50);
 const HOPS: usize = 10;
 const LINE: u64 = 64 << 10;
+const HEADERS: usize = 200;
 
 type Origin = (bool, String, u16);
 
@@ -109,6 +111,74 @@ pub fn quiet() -> Duration {
     used.map_or(Duration::MAX, |at| at.elapsed())
 }
 
+/// Sets the clock to so many seconds since 1970. Set by the shell.
+pub static CLOCK: OnceLock<fn(i64)> = OnceLock::new();
+/// 2026-12-25: a clock that says less has lost the time.
+const LEAST: i64 = 1_798_156_800;
+
+fn now() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |t| t.as_secs() as i64)
+}
+
+/// "Sun, 06 Nov 1994 08:49:37 GMT" as seconds since 1970.
+fn time(text: &str) -> Option<i64> {
+    let text = std::ffi::CString::new(text).ok()?;
+    let form = c"%a, %d %b %Y %H:%M:%S GMT";
+    let mut time = unsafe { std::mem::zeroed() };
+    let end = unsafe { libc::strptime(text.as_ptr(), form.as_ptr(), &mut time) };
+    (!end.is_null()).then(|| unsafe { libc::timegm(&mut time) } as i64)
+}
+
+/// Puts the clock right by the `Date` of an answer from one's own server.
+/// Nothing else does: it drifts by minutes in a year, and forgets the time
+/// with an empty battery.
+pub fn set_clock(date: &str) {
+    let at = time(date).filter(|at| *at >= LEAST && (at - now()).abs() > 5);
+    if let (Some(at), Some(set)) = (at, CLOCK.get()) {
+        set(at);
+    }
+}
+
+/// What to add to a clock that has lost the time, as somebody said without
+/// encryption: good for looking at certificates and for nothing else.
+static LOST: AtomicI64 = AtomicI64::new(0);
+
+/// The time by which certificates are judged.
+#[derive(Debug)]
+struct Clock;
+
+impl TimeProvider for Clock {
+    fn current_time(&self) -> Option<UnixTime> {
+        let now = now();
+        let lost = if now < LEAST { LOST.load(SeqCst) } else { 0 };
+        let at = Duration::from_secs(now.saturating_add(lost).max(0) as u64);
+        Some(UnixTime::since_unix_epoch(at))
+    }
+}
+
+/// Without the time no certificate is good. The same server tells it when
+/// asked without encryption; whoever lies there gains an old certificate at
+/// most. The clock itself is only set by what one's own server says later.
+fn find_time(host: &str) -> Result<(), Fault> {
+    let mut from = connect(&(false, host.to_string(), 80))?;
+    let text = format!("HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    ask(&mut from, text.as_bytes())?;
+    for _ in 0..HEADERS {
+        let header = line(&mut from)?;
+        let Some((name, date)) = header.split_once(':') else {
+            break;
+        };
+        if name.eq_ignore_ascii_case("date") {
+            if let Some(at) = time(date.trim()) {
+                LOST.store(at.saturating_sub(now()), SeqCst);
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// What went wrong, for the person who waits.
 enum Fault {
     Net(Trouble),
@@ -148,7 +218,7 @@ fn config() -> Arc<ClientConfig> {
             let roots = webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect();
             let roots: RootCertStore = roots;
             let provider = Arc::new(provider());
-            let config = ClientConfig::builder_with_provider(provider);
+            let config = ClientConfig::builder_with_details(provider, Arc::new(Clock));
             let config = config.with_safe_default_protocol_versions();
             let config = config.expect("ring speaks TLS 1.2 and 1.3");
             Arc::new(config.with_root_certificates(roots).with_no_client_auth())
@@ -158,6 +228,9 @@ fn config() -> Arc<ClientConfig> {
 
 fn connect((tls, host, port): &Origin) -> Result<Line, Fault> {
     let bare = host.trim_matches(['[', ']']);
+    if *tls && now() < LEAST && LOST.load(SeqCst) == 0 {
+        let _ = find_time(host);
+    }
     let mut last = Fault::Net(Trouble::NoConnection);
     let places = (bare, *port).to_socket_addrs().into_iter().flatten();
     // One that does not answer must not keep the others waiting for long.
@@ -178,7 +251,11 @@ fn connect((tls, host, port): &Origin) -> Result<Line, Fault> {
                 let name = ServerName::try_from(bare.to_string()).map_err(|_| odd())?;
                 let client = ClientConnection::new(config(), name).map_err(|_| odd())?;
                 let mut wire = StreamOwned::new(client, socket);
-                wire.conn.complete_io(&mut wire.sock)?;
+                if let Err(e) = wire.conn.complete_io(&mut wire.sock) {
+                    // Perhaps the time was wrong: asked for again.
+                    LOST.store(0, SeqCst);
+                    return Err(e.into());
+                }
                 Wire::Tls(Box::new(wire))
             }
         };
@@ -310,7 +387,7 @@ fn once(request: &Request, url: &str, bare: bool, t: &mut Transfer) -> Result<()
                 break;
             }
             t.header(&header);
-            if t.headers.len() > 200 {
+            if t.headers.len() > HEADERS {
                 return Err(odd());
             }
         }
@@ -402,4 +479,16 @@ pub fn send(request: &Request, t: &mut Transfer) -> Result<Result<(), Trouble>> 
         bare |= matches!(t.status, 301..=303);
     }
     Ok(Err(Trouble::Circles))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_read() {
+        assert_eq!(time("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784111777));
+        assert_eq!(time("Fri, 25 Dec 2026 00:00:00 GMT"), Some(LEAST));
+        assert_eq!(time("yesterday"), None);
+    }
 }

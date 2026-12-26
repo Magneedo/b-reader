@@ -1,0 +1,63 @@
+#!/bin/sh
+# Runs when the Kobo starts, from /etc/init.d/rcS, in the place of Kobo's own
+# software. Ends with 0 when brenReader runs, else Kobo's software starts:
+#   - a page button is held while it starts, or brenReader does not even run
+#   - there is a file "off" beside this one, or "once" (for this start only)
+#   - there is a file "remove": then brenReader never starts again
+#   - brenReader ended by itself three times in a row
+#   - nothing can be written here, so nobody could count that
+cd "$(dirname "$0")" || exit 1
+
+say() { echo "$(date '+%F %T') $*" >> log; }
+kobo() {
+    say "Kobo's software starts: $*"
+    rm -f tries once
+    exit 1
+}
+tries() { cat tries 2> /dev/null | wc -c; }
+running() { cut -d. -f1 /proc/uptime; }
+
+if [ "$(cat log 2> /dev/null | wc -c)" -gt 200000 ]; then mv log log.old; fi
+if [ -e remove ]; then
+    sh ./hook remove
+    kobo "brenReader is removed"
+fi
+[ -e off ] && kobo "switched off"
+[ -e once ] && kobo "somebody asked for it"
+# Counted before anything can go wrong. brenReader takes the file away once it
+# has run for a minute.
+before=$(tries)
+[ "$before" -ge 3 ] && kobo "brenReader ended three times"
+printf x >> tries
+sync
+[ "$(tries)" -gt "$before" ] || kobo "nothing can be written here"
+./brenreader-kobo --free >> log 2>&1 || kobo "a page button is held, or brenReader does not run"
+# Its last picture must not come after the first page.
+killall on-animator.sh 2> /dev/null
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    pidof pickel-mtk > /dev/null || break
+    usleep 50000
+done
+# Kobo does this in the background, perhaps later than brenReader asks.
+hwclock -s -u
+
+(
+    trap '' HUP
+    ended=0
+    while :; do
+        say "brenReader starts"
+        since=$(running)
+        ./brenreader-kobo >> log 2>&1 && break
+        say "brenReader ended by itself ($?)"
+        [ $(($(running) - since)) -ge 60 ] && ended=0
+        ended=$((ended + 1))
+        if [ $ended -ge 3 ]; then
+            printf xxx > tries
+            sync
+            reboot
+            break
+        fi
+        sleep 1
+    done
+) < /dev/null > /dev/null 2>&1 &
+exit 0
