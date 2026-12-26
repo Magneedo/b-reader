@@ -4,10 +4,12 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 
 use anyhow::{Result, anyhow, bail};
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", feature = "kobo")))]
 use crate::curl as system;
 #[cfg(target_os = "ios")]
 use crate::ios as system;
+#[cfg(feature = "kobo")]
+use crate::web as system;
 
 unsafe extern "C" {
     fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
@@ -38,7 +40,7 @@ pub struct Request<'a> {
     /// Sent as a form when present; the request is a GET without it.
     pub form: Option<String>,
     /// More than this is refused.
-    pub limit: usize,
+    pub limit: u64,
     /// Off: a redirect comes back as its own answer.
     pub follow: bool,
     /// Told of the bytes received and expected (0 when unknown).
@@ -67,7 +69,7 @@ pub struct Transfer<'a> {
     progress: Option<&'a dyn Fn(u64, u64)>,
     got: u64,
     sink: &'a mut dyn FnMut(&[u8]) -> Result<()>,
-    left: usize,
+    left: u64,
     failed: Option<anyhow::Error>,
 }
 
@@ -81,7 +83,7 @@ impl Transfer<'_> {
 
     /// Takes a piece of the body; false when no more is wanted.
     pub fn body(&mut self, part: &[u8]) -> bool {
-        let result = match self.left.checked_sub(part.len()) {
+        let result = match self.left.checked_sub(part.len() as u64) {
             None => Err(anyhow!("the server sent too much")),
             Some(left) => {
                 self.left = left;

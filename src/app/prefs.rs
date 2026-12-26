@@ -29,7 +29,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Prefs {
         Prefs {
-            theme: "dark".into(),
+            theme: THEMES[0].0.into(),
             font: "Serif".into(),
             size: 18.0,
             line_height: 1.5,
@@ -45,7 +45,14 @@ impl Default for Prefs {
 }
 
 /// Name, paper, ink and dimmed ink.
-const THEMES: [(&str, &str, [u32; 3]); 4] = [
+const PAPERS: [(&str, &str, [u32; 3]); 2] = [
+    ("light", "Light", [BACK, TEXT, DIM]),
+    ("dark", "Dark", [TEXT, BACK, LINE]),
+];
+
+const THEMES: &[(&str, &str, [u32; 3])] = if PAPER { &PAPERS } else { &SCREENS };
+
+const SCREENS: [(&str, &str, [u32; 3]); 4] = [
     ("dark", "Dark", [BACK, TEXT, DIM]),
     // For OLED screens at night: true black, softer text.
     ("black", "Black", [0xff000000, DIM, 0xff888888]),
@@ -54,7 +61,7 @@ const THEMES: [(&str, &str, [u32; 3]); 4] = [
 ];
 
 pub const HIGHLIGHTS: [(&str, u32); 4] = [
-    ("blue", ACCENT),
+    ("blue", if PAPER { 0xff5599dd } else { ACCENT }),
     ("yellow", 0xffe8b100),
     ("green", 0xff2e9e44),
     ("pink", 0xffd9367a),
@@ -142,7 +149,7 @@ impl App {
         let closed = ui.sheet(dialog_id("reading"), 560.0, |ui, r| {
             let mut c = Column::new(r);
             let on = THEMES.iter().position(|t| t.0 == prefs.theme);
-            let themes = THEMES.map(|t| t.1);
+            let themes: Vec<&str> = THEMES.iter().map(|t| t.1).collect();
             if let Some(i) = choose(ui, &mut c, "Theme", &themes, on.unwrap_or(0)) {
                 prefs.theme = THEMES[i].0.into();
             }
@@ -157,7 +164,7 @@ impl App {
                 place.w = (ui.fonts.width(family, &prefs.font) + 48.0).min(place.w);
                 let tap = ui.tap(ui.id("font"), place);
                 if tap.over {
-                    ui.fill(place, 20.0, 0x1aeeeeee);
+                    ui.fill(place, 20.0, PRESSED);
                 }
                 let edge = if tap.focused { ACCENT } else { LINE };
                 ui.border(place, 20.0, edge, BORDER);

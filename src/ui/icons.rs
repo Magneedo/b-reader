@@ -48,3 +48,7 @@ pub const ARROW_UPWARD: char = '\u{e0a0}';
 pub const INSERT_DRIVE_FILE: char = '\u{f12d}';
 pub const CIRCLE_OUTLINED: char = '\u{ef53}';
 pub const ARTICLE_OUTLINED: char = '\u{ee93}';
+pub const LIGHT_MODE: char = '\u{e37a}';
+pub const WIFI: char = '\u{e6e7}';
+pub const WIFI_OFF: char = '\u{e6eb}';
+pub const BATTERY_FULL: char = '\u{e0d2}';

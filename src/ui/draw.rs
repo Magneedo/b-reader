@@ -338,6 +338,21 @@ impl Canvas {
         area
     }
 
+    /// Takes over the frame that `other` painted when that is just the one
+    /// wanted now, and leaves it what was shown so far; the pixels have to
+    /// follow. Returns the part that differs.
+    #[cfg(feature = "kobo")]
+    pub fn trade(&mut self, other: &mut Canvas) -> Option<Area> {
+        let size = |c: &Canvas| (c.width, c.height, c.stale);
+        if size(self) != size(other) || self.stale || self.items != other.shown {
+            return None;
+        }
+        let area = self.changed();
+        std::mem::swap(&mut self.shown, &mut other.shown);
+        std::mem::swap(&mut self.shown_groups, &mut other.shown_groups);
+        Some(area)
+    }
+
     /// Has the letters ready that the next frame needs.
     pub fn prepare(&self, fonts: &mut Fonts) {
         self.letters(fonts, &self.whole());

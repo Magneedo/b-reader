@@ -109,6 +109,15 @@ fn help(kind: Kind) {
     }
 }
 
+/// Whether work goes on or waits.
+#[cfg(feature = "kobo")]
+pub fn busy() -> bool {
+    queues().iter().any(|queue| {
+        let q = queue.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        !q.0.is_empty() || q.1 > q.2
+    })
+}
+
 static REPLIES: Mutex<Vec<Reply>> = Mutex::new(Vec::new());
 /// Reaches the interface thread; set by the platform's shell.
 pub static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();

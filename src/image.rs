@@ -12,6 +12,9 @@ pub enum Fit {
     Cover(usize, usize),
     /// Fits inside, and is not made larger than it is.
     Within(usize, usize),
+    /// Fits inside, and is made larger for that.
+    #[cfg(feature = "kobo")]
+    Inside(usize, usize),
     Exact(usize, usize),
 }
 
@@ -36,6 +39,13 @@ fn target((w, h): (usize, usize), fit: Fit) -> (usize, usize, usize, usize) {
             let scale = (to_w as f64 / fw).min(to_h as f64 / fh).min(1.0);
             let w = ((fw * scale).round() as usize).max(1);
             let h = ((fh * scale).round() as usize).max(1);
+            (w, h, w, h)
+        }
+        #[cfg(feature = "kobo")]
+        Fit::Inside(to_w, to_h) => {
+            let scale = (to_w as f64 / fw).min(to_h as f64 / fh);
+            let size = |v: f64, most: usize| ((v * scale).round() as usize).clamp(1, most);
+            let (w, h) = (size(fw, to_w), size(fh, to_h));
             (w, h, w, h)
         }
     }

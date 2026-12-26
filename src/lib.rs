@@ -6,7 +6,7 @@ pub mod archive;
 pub mod book;
 mod cmaps;
 pub mod comic;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", feature = "kobo")))]
 mod curl;
 pub mod db;
 pub mod dom;
@@ -27,4 +27,6 @@ pub mod pages;
 pub mod readable;
 pub mod sync;
 pub mod ui;
+#[cfg(feature = "kobo")]
+pub mod web;
 pub mod zip;

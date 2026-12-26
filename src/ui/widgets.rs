@@ -112,13 +112,13 @@ impl Ui {
             (Kind::Filled, true) => (Some(ACCENT), TEXT),
             (Kind::Filled, false) => (Some(LINE), DIM),
             (_, true) => (None, TEXT),
-            (_, false) => (None, 0x60eeeeee),
+            (_, false) => (None, TEXT & 0xffffff | 0x60000000),
         };
         if let Some(color) = fill {
             self.fill(r, radius, color);
         }
         if tap.over || tap.down {
-            self.fill(r, radius, 0x1aeeeeee);
+            self.fill(r, radius, PRESSED);
         }
         if kind == Kind::Outlined {
             self.border(r, radius, LINE, BORDER);
@@ -163,7 +163,7 @@ impl Ui {
         let tap = self.tap(self.id(("icon", tip)), r);
         let round = r.center(r.w.min(40.0), r.h.min(40.0));
         if tap.over || tap.down {
-            self.fill(round, 20.0, 0x1aeeeeee);
+            self.fill(round, 20.0, PRESSED);
         }
         if tap.focused {
             self.ring(round, 20.0, ACCENT);
@@ -182,7 +182,7 @@ impl Ui {
         if selected || tap.focused {
             self.fill(r, 0.0, ACCENT);
         } else if tap.over || tap.down {
-            self.fill(r, 0.0, 0x12eeeeee);
+            self.fill(r, 0.0, HOVER);
         }
         tap
     }
@@ -245,7 +245,7 @@ impl Ui {
             let radius = r.h / 2.0;
             let color = match (i == chosen, tap.over) {
                 (true, _) => Some(ACCENT),
-                (false, true) => Some(0x1aeeeeee),
+                (false, true) => Some(PRESSED),
                 _ => None,
             };
             if let Some(color) = color {
@@ -332,7 +332,7 @@ impl Ui {
         let id = self.id(("choice", label));
         let tap = self.tap(id, r);
         if tap.over {
-            self.fill(r, 12.0, 0x12eeeeee);
+            self.fill(r, 12.0, HOVER);
         }
         self.border(r, 12.0, if tap.focused { ACCENT } else { LINE }, BORDER);
         self.caption(r, label, DIM);
@@ -370,6 +370,10 @@ impl Ui {
 
     /// Something is going on, and nobody knows for how long.
     pub fn busy(&mut self, r: Rect) {
+        self.say(r, "Loading");
+        if PAPER {
+            return self.icon(r, icons::SYNC, 24.0, DIM);
+        }
         let step = (self.now * 8.0) as usize;
         for i in 0..8 {
             let turn = i as f32 / 8.0 * std::f32::consts::TAU;
@@ -379,7 +383,6 @@ impl Ui {
             let age = (step + 8 - i) % 8;
             self.fill(at, 2.0, blend(TEXT, LINE, age as f32 / 7.0));
         }
-        self.say(r, "Loading");
         self.wake_at((step + 1) as f64 / 8.0);
     }
 
@@ -472,6 +475,11 @@ impl Ui {
             return false;
         }
         s.speed = 0.0;
+        if PAPER {
+            s.offset = to;
+            self.again = true;
+            return true;
+        }
         s.aim = Some((s.offset, to, now));
         self.again_soon();
         true
@@ -517,10 +525,10 @@ impl Ui {
         let s = self.scrolls[&id];
         let recent = self.now - s.moved < 0.8 && s.moved > 0.0;
         let near = !self.touch && self.pointer.is_some_and(|p| view.has(p));
-        if !recent && !near {
+        if !PAPER && !recent && !near {
             return;
         }
-        if recent {
+        if recent && !PAPER {
             self.wake_at(s.moved + 0.8);
         }
         let thumb = (view.h * view.h / height).max(32.0).min(view.h);
@@ -542,7 +550,7 @@ impl Ui {
         }
         let wide = if tap.over || tap.down { 8.0 } else { 4.0 };
         let place = rect(view.right() - wide - 2.0, y, wide, thumb);
-        self.fill(place, wide / 2.0, 0x99bbbbbb);
+        self.fill(place, wide / 2.0, DIM & 0xffffff | 0x99000000);
     }
 
     // --- Panels ---
@@ -558,7 +566,9 @@ impl Ui {
                     ui.start(id, (0.0, rise), vec![]);
                 }
                 let shade = (0x8a as f32 * (1.0 - ui.way(id))) as u32;
-                ui.fill(window, 0.0, shade << 24);
+                if !PAPER {
+                    ui.fill(window, 0.0, shade << 24);
+                }
             }
             let tap = ui.sense(outside, window, TAP | SCRIM);
             ui.moving(id, window, |ui| {

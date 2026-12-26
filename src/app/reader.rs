@@ -54,6 +54,8 @@ pub enum Do {
     Full,
     Browser,
     CopyLink,
+    /// Light, Wi-Fi and the like.
+    Device,
 }
 
 pub struct Common {
@@ -138,6 +140,12 @@ impl Common {
             save_at: None,
             actions: vec![],
         }
+    }
+
+    /// Nothing is open over the page.
+    #[cfg(feature = "kobo")]
+    pub fn is_bare(&self) -> bool {
+        self.sheet.is_none() && !self.chrome
     }
 
     fn untouched(&self) -> bool {
@@ -677,6 +685,7 @@ fn lookup(ui: &mut Ui, q: &str, found: &Option<Result<Found, String>>) -> bool {
             None => {
                 c.y += ui.paragraph(c.rest(), q, Style::new(22.0), TEXT, 2);
                 ui.busy(c.take(80.0));
+                ui.coming = true;
             }
             Some(Err(e)) => {
                 c.y += ui.paragraph(c.rest(), q, Style::new(22.0), TEXT, 2) + 8.0;
@@ -767,6 +776,16 @@ impl App {
         };
         ui.fill(ui.window(), 0.0, self.prefs.paper());
         let Reader { common, view } = &mut reader;
+        #[cfg(feature = "kobo")]
+        if self.peek != 0 {
+            let found = ui.scoped("reader", |ui| match view {
+                View::Flow(flow) => flow.peek(self, ui, common),
+                View::Pages(pages) => pages.peek(self, ui, common),
+            });
+            self.found = found;
+            self.reader = Some(reader);
+            return;
+        }
         let stay = ui.scoped("reader", |ui| match view {
             View::Flow(flow) => flow.pass(self, ui, common),
             View::Pages(pages) => pages.pass(self, ui, common),
@@ -776,6 +795,9 @@ impl App {
         } else {
             reader.close(self, ui);
             ui.unfocus();
+            if PAPER {
+                save("open", "");
+            }
             match self.page {
                 0 => self.feeds.count(),
                 _ => self.library_later(),
@@ -800,9 +822,11 @@ impl App {
 
     /// `again`: only if it is still open, and nobody read on.
     fn open_as(&mut self, id: i64, place: Option<Value>, again: bool) {
+        self.opening |= !again;
         action(
             move || core::open(id),
             move |app, result| {
+                app.opening &= again;
                 let opened = match result {
                     Ok(opened) => opened,
                     Err(e) => return app.say(e),
@@ -843,6 +867,9 @@ impl App {
                 });
                 if let Some(reader) = &mut app.reader {
                     reader.common.touched = touched;
+                }
+                if PAPER {
+                    save("open", opened.id.to_string());
                 }
                 if !again {
                     app.sync_in(0.0);

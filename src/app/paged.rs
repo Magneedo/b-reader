@@ -65,7 +65,8 @@ pub struct Paged {
     wheel: f32,
 
     shown: HashMap<usize, Shown>,
-    drawing: usize,
+    /// The pages being drawn, and how.
+    drawing: Vec<(usize, Look)>,
     errors: HashMap<usize, String>,
     texts: HashMap<usize, Option<Text>>,
 
@@ -83,11 +84,25 @@ pub struct Paged {
     found: bool,
     back: Option<usize>,
     sliding: Option<usize>,
+    /// This pass is only to see another page; nothing is drawn for it.
+    peeking: bool,
 }
 
 /// Pixels in a page at most, however far it is zoomed in.
 const LARGEST: f32 = 16e6;
 const GAP: f32 = 8.0;
+
+/// A size in pixels, or a smaller one with no more than that.
+fn limited((w, h): (usize, usize)) -> (usize, usize) {
+    let less = (LARGEST / (w * h) as f32).sqrt().min(1.0);
+    let size = |v: usize| ((v as f32 * less) as usize).max(1);
+    (size(w), size(h))
+}
+
+/// How much larger pages are shown than they are.
+fn fitted((w, h): Point, room: Point, zoom: f32) -> f32 {
+    (room.0 / w).min(room.1 / h) * zoom
+}
 
 /// Where the pages on screen are: the size of everything, and each page.
 struct Placed {
@@ -128,7 +143,7 @@ impl Paged {
             finger: None,
             wheel: 0.0,
             shown: HashMap::new(),
-            drawing: 0,
+            drawing: vec![],
             errors: HashMap::new(),
             texts: HashMap::new(),
             selection: None,
@@ -141,6 +156,7 @@ impl Paged {
             found: false,
             back: None,
             sliding: None,
+            peeking: false,
         }
     }
 
@@ -267,11 +283,7 @@ impl Paged {
         let height = sizes.iter().fold(0.0, |h: f32, s| h.max(s[1]));
         let widths = sizes.iter().map(|s| s[0] * height / s[1]);
         let all: f32 = widths.clone().sum();
-        let mut scale = view.w / all;
-        if app.prefs.fits_page() {
-            scale = scale.min(view.h / height);
-        }
-        scale *= self.zoom;
+        let scale = fitted((all, height), self.room(app, view), self.zoom);
         let size = (all * scale, height * scale);
         let mut x = ((view.w - size.0) / 2.0).max(0.0);
         let y = ((view.h - size.1) / 2.0).max(0.0);
@@ -284,6 +296,18 @@ impl Paged {
             x += w * scale;
         }
         Placed { size, pages }
+    }
+
+    /// Where the pages are shown. On paper that is all of it: pages made for
+    /// this screen fit without a pixel to spare, and the bars tell the rest.
+    fn view(ui: &Ui) -> Rect {
+        if PAPER { ui.window() } else { Common::body(ui) }
+    }
+
+    /// What a page has to fit in.
+    fn room(&self, app: &App, view: Rect) -> Point {
+        let whole = app.prefs.fits_page();
+        (view.w, if whole { view.h } else { f32::INFINITY })
     }
 
     /// How far the view can move.
@@ -385,10 +409,14 @@ impl Paged {
     fn turn(&mut self, app: &App, ui: &mut Ui, common: &mut Common, step: isize) {
         common.since += 1;
         ui.again();
-        let view = Common::body(ui);
+        let view = Paged::view(ui);
         let reach = Paged::reach(&self.place(app, view, self.page), view).1;
         let to = (self.at.1 + view.h * 0.9 * step as f32).clamp(0.0, reach);
         if (to - self.at.1).abs() > 1.0 {
+            if PAPER {
+                self.at.1 = to;
+                return;
+            }
             self.aim = Some((self.at.1, to, ui.now));
             return;
         }
@@ -421,42 +449,52 @@ impl Paged {
 
     // --- Pictures ---
 
+    /// How a page in this place is to be drawn.
+    fn look(&self, app: &App, ui: &Ui, r: Rect) -> Look {
+        let colors = app.prefs.recolor && matches!(self.source, Source::Pages(_));
+        Look {
+            size: limited(ui.pixels(r)),
+            colors: colors.then(|| (app.prefs.paper() & 0xffffff, app.prefs.ink() & 0xffffff)),
+        }
+    }
+
     /// Draws the pages in `wanted` at their size, the first ones first.
     fn render(&mut self, app: &App, ui: &Ui, wanted: &[(usize, Rect)]) {
         self.shown
             .retain(|page, _| wanted.iter().any(|w| w.0 == *page));
         self.texts
             .retain(|page, _| wanted.iter().any(|w| w.0 == *page));
-        let colors = app.prefs.recolor && matches!(self.source, Source::Pages(_));
-        let colors = colors.then(|| (app.prefs.paper() & 0xffffff, app.prefs.ink() & 0xffffff));
         for (page, r) in wanted {
             // One is drawn while the next waits for its turn.
-            if self.drawing >= 2 {
+            if self.drawing.len() >= 2 {
                 return;
             }
-            let (w, h) = ui.pixels(*r);
-            let less = (LARGEST / (w * h) as f32).sqrt().min(1.0);
-            let size = |v: usize| ((v as f32 * less) as usize).max(1);
-            let look = Look {
-                size: (size(w), size(h)),
-                colors,
-            };
-            let have = self.shown.get(page).is_some_and(|s| s.look == look);
+            let look = self.look(app, ui, *r);
+            let have = self.shown.get(page).is_some_and(|s| s.look == look)
+                || self.drawing.contains(&(*page, look));
             if have || self.errors.contains_key(page) {
                 continue;
             }
-            self.draw(*page, look);
+            // Where a page of unknown size goes when it is on its own.
+            let alone = self.sizes[*page].is_none() && app.prefs.layout == 0;
+            let room = self.room(app, Paged::view(ui));
+            let room = alone.then(|| (room, self.zoom, 1.0 / ui.pixel()));
+            self.draw(*page, look, room);
         }
     }
 
-    fn draw(&mut self, page: usize, look: Look) {
+    fn draw(&mut self, page: usize, look: Look, room: Option<(Point, f32, f32)>) {
         let run = self.run;
-        self.drawing += 1;
+        self.drawing.push((page, look));
         let done = move |result: Result<(Picture, Option<[f32; 2]>)>| {
             Paged::reply(run, move |paged, _| {
-                paged.drawing -= 1;
+                paged.drawing.retain(|d| *d != (page, look));
                 match result {
                     Ok((picture, size)) => {
+                        let mut look = look;
+                        if room.is_some() {
+                            look.size = (picture.width, picture.height);
+                        }
                         paged.sizes[page] = size.or(paged.sizes[page]);
                         let picture = Arc::new(picture);
                         paged.shown.insert(page, Shown { picture, look });
@@ -490,13 +528,21 @@ impl Paged {
                         // The size decides how large it is wanted; the next
                         // pass asks again when this was not right.
                         let size = image::size(&bytes)?;
+                        let size = [size.0 as f32, size.1 as f32];
                         let (w, h) = look.size;
-                        let fit = match known {
-                            true => Fit::Exact(w, h),
-                            false => Fit::Within(w, h),
+                        let fit = match room {
+                            _ if known => Fit::Exact(w, h),
+                            Some((room, zoom, pixels)) => {
+                                let scale = fitted((size[0], size[1]), room, zoom);
+                                let whole = |v: f32| (v * scale * pixels).round().max(1.0);
+                                let (w, h) = (whole(size[0]) as usize, whole(size[1]) as usize);
+                                let (w, h) = limited((w, h));
+                                Fit::Exact(w, h)
+                            }
+                            None => Fit::Within(w, h),
                         };
                         let picture = image::decode(&bytes, fit)?;
-                        Ok((picture, Some([size.0 as f32, size.1 as f32])))
+                        Ok((picture, Some(size)))
                     }));
                 });
             }
@@ -560,6 +606,10 @@ impl Paged {
     fn act(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common, what: Do) {
         ui.again();
         match what {
+            Do::Device => {
+                #[cfg(feature = "kobo")]
+                app.device.open();
+            }
             Do::Search => {
                 let mut field = Field::new(&*self.query);
                 field.select_all();
@@ -705,7 +755,7 @@ impl Paged {
         self.page = page;
         self.selection = None;
         self.region = None;
-        let view = Common::body(ui);
+        let view = Paged::view(ui);
         let placed = self.place(app, view, page);
         if let Some((_, r)) = placed.pages.iter().find(|p| p.0 == page) {
             let scale = r.w / self.size_of(page)[0];
@@ -770,7 +820,7 @@ impl Paged {
             common.sheet = Some(Sheet::Page(Field::default()));
             ui.focus_on(dialog_id("name"));
         }
-        let view = Common::body(ui);
+        let view = Paged::view(ui);
         let middle = (view.x + view.w / 2.0, view.y + view.h / 2.0);
         let larger = ui.pressed(Key::Char('=')) || ui.pressed(Key::Char('+'));
         if larger {
@@ -858,6 +908,29 @@ impl Paged {
 
     // --- Drawing ---
 
+    /// Shows the page that `app.peek` leads to, and stays where it is.
+    #[cfg(feature = "kobo")]
+    pub fn peek(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common) -> Option<bool> {
+        let still = self.selection.is_none() && self.region.is_none() && !self.found;
+        if app.prefs.layout == 2 || self.settle || !still || !common.is_bare() {
+            return None;
+        }
+        let here = (self.page, self.at, self.top);
+        let kept = (common.touched, common.since, common.save_at.take());
+        self.turn(app, ui, common, app.peek);
+        let turned = (self.page, self.at.1) != (here.0, here.1.1);
+        self.peeking = true;
+        let found = turned.then(|| {
+            self.pass(app, ui, common);
+            !ui.coming
+        });
+        self.peeking = false;
+        (self.page, self.at, self.top) = here;
+        (self.settle, self.end) = (false, false);
+        (common.touched, common.since, common.save_at) = kept;
+        found
+    }
+
     /// False when the reader should close.
     pub fn pass(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common) -> bool {
         if std::mem::take(&mut self.found) {
@@ -871,7 +944,7 @@ impl Paged {
         }
         let layout = (app.prefs.layout, app.prefs.fits_page());
         let mut stay = self.keys(app, ui, common);
-        let view = Common::body(ui);
+        let view = Paged::view(ui);
         self.settle |= layout != (app.prefs.layout, app.prefs.fits_page());
 
         let body = ui.id("body");
@@ -923,8 +996,17 @@ impl Paged {
         }
         let first: Vec<(usize, Rect)> = on.iter().filter(|p| seen(&p.1)).copied().collect();
         self.top = placed.top(self.page);
-        wanted.splice(0..0, first);
-        self.render(app, ui, &wanted);
+        let ready = |(page, r): &(usize, Rect)| {
+            let look = self.look(app, ui, *r);
+            let shown = self.shown.get(page).is_some_and(|s| s.look == look);
+            shown || self.errors.contains_key(page)
+        };
+        let ready = first.iter().all(ready);
+        ui.coming |= !ready;
+        if !self.peeking {
+            wanted.splice(0..0, first);
+            self.render(app, ui, &wanted);
+        }
 
         let page = ui.id("page");
         ui.moving(page, view, |ui| {
@@ -940,7 +1022,9 @@ impl Paged {
         }
         self.dragged(app, ui, common, &on, &placed, view);
 
-        common.status(app, ui, &self.status(app));
+        if !PAPER {
+            common.status(app, ui, &self.status(app));
+        }
         if common.chrome {
             stay &= self.bars(app, ui, common);
         }
@@ -1192,6 +1276,10 @@ impl Paged {
         };
         ui.again();
         if drag.touch && !drag.held {
+            if PAPER && !drag.done {
+                // The page goes there at once, when the finger leaves.
+                return;
+            }
             let last = self.finger.unwrap_or(drag.start);
             self.finger = (!drag.done).then_some(drag.at);
             self.at.0 -= drag.at.0 - last.0;
@@ -1217,7 +1305,7 @@ impl Paged {
                         common.since += 1;
                         self.go(ui, common, next);
                     }
-                } else {
+                } else if !PAPER {
                     self.speed = (-x, -y);
                 }
             }
@@ -1266,6 +1354,9 @@ impl Paged {
     /// False when the reader should close.
     fn bars(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common) -> bool {
         let mut all = vec![];
+        if PAPER {
+            all.push((Do::Device, icons::LIGHT_MODE, "Light and Wi-Fi", false));
+        }
         if matches!(self.source, Source::Pages(_)) {
             all.push((Do::Search, icons::SEARCH, "Search", false));
         }

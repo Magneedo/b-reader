@@ -60,6 +60,20 @@ pub fn origin(url: &str) -> Option<(bool, String, u16)> {
     Some((p.https, p.host.to_lowercase(), port))
 }
 
+/// Whom to connect to for an address, and what to ask there: origin, host as
+/// it is written, path and query, with nothing in them that would end a line.
+#[cfg(feature = "kobo")]
+pub fn target(url: &str) -> Option<((bool, String, u16), &str, String)> {
+    let p = parts(url)?;
+    let mut ask = String::from(if p.path.is_empty() { "/" } else { "" });
+    escape(&mut ask, p.path, "");
+    escape(&mut ask, p.query, "");
+    let server = url.split_once("://")?.1;
+    let server = split(server, |c| matches!(c, '/' | '?' | '#')).0;
+    let written = &server[p.user.len()..];
+    Some((origin(url)?, written, ask))
+}
+
 /// Whether the internet does not lead to a host: this machine, a home, a VPN.
 pub fn is_near(host: &str) -> bool {
     const ENDS: [&str; 6] = [
@@ -204,6 +218,23 @@ mod tests {
             assert_eq!(join(base, href).as_deref(), Some(whole), "{href}");
         }
         assert_eq!(join("no address", "a"), None);
+    }
+
+    #[cfg(feature = "kobo")]
+    #[test]
+    fn an_address_is_one_line() {
+        let ask = |url| target(url).unwrap().2;
+        assert_eq!(ask("https://a.b"), "/");
+        assert_eq!(ask("https://a.b?x=1#y"), "/?x=1");
+        assert_eq!(
+            ask("https://a.b/c%20d/é e?q=\"1 2\""),
+            "/c%20d/%C3%A9%20e?q=%221%202%22"
+        );
+        assert_eq!(
+            ask("http://a.b/c HTTP/1.1\r\nX: y\r\n\r\n"),
+            "/c%20HTTP/1.1%0D%0AX:%20y%0D%0A%0D%0A"
+        );
+        assert!(target("http://a.b\r\nX: y/").is_none());
     }
 
     #[test]

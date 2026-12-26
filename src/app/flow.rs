@@ -52,6 +52,17 @@ struct Article {
     error: Option<String>,
 }
 
+/// Another chapter, still laid out.
+struct Near {
+    c: usize,
+    chapter: Arc<Chapter>,
+    /// The sizes of all its pictures are known.
+    whole: bool,
+    key: String,
+    laid: Vec<Laid>,
+    pages: Vec<Vec<Frag>>,
+}
+
 /// A laid-out block.
 struct Laid {
     x: f32,
@@ -89,6 +100,8 @@ pub struct Flow {
     key: String,
     laid: Vec<Laid>,
     pages: Vec<Vec<Frag>>,
+    /// The chapter read before, or the one that comes next.
+    near: Option<Near>,
     page: usize,
     /// Width of the text, height of a page and the space above it.
     width: f32,
@@ -190,6 +203,7 @@ impl Flow {
             key: String::new(),
             laid: vec![],
             pages: vec![],
+            near: None,
             page: 0,
             width: 0.0,
             height: 0.0,
@@ -364,12 +378,28 @@ impl Flow {
 
     fn open(&mut self, c: usize, at: Loc) {
         if self.c != c || self.chapter.is_none() || self.article.is_some() {
-            self.chapter = match &*self.source {
-                Source::Book(book) => book.chapter(c),
-                Source::Article(chapter) => Some(chapter.clone()),
-                Source::Nothing => None,
-            };
-            self.key.clear();
+            let last = self.chapter.take().map(|chapter| Near {
+                c: self.c,
+                chapter,
+                whole: self.waiting == 0 && !self.restack,
+                key: std::mem::take(&mut self.key),
+                laid: std::mem::take(&mut self.laid),
+                pages: std::mem::take(&mut self.pages),
+            });
+            let near = std::mem::replace(&mut self.near, last);
+            let near = near.filter(|n| n.c == c && self.article.is_none());
+            if let Some(near) = near {
+                self.chapter = Some(near.chapter);
+                (self.key, self.laid, self.pages) = (near.key, near.laid, near.pages);
+                self.restack = !near.whole;
+            } else {
+                self.key.clear();
+                self.chapter = match &*self.source {
+                    Source::Book(book) => book.chapter(c),
+                    Source::Article(chapter) => Some(chapter.clone()),
+                    Source::Nothing => None,
+                };
+            }
         }
         (self.c, self.at, self.part) = (c, at, None);
         self.placed = false;
@@ -980,6 +1010,10 @@ impl Flow {
     fn act(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common, what: Do) {
         ui.again();
         match what {
+            Do::Device => {
+                #[cfg(feature = "kobo")]
+                app.device.open();
+            }
             Do::Search => {
                 common.sheet = Some(Sheet::Search(Field::default()));
                 ui.focus_on(dialog_id("name"));
@@ -1270,6 +1304,32 @@ impl Flow {
 
     // --- Drawing ---
 
+    /// Shows the page that `app.peek` leads to, and stays where it is.
+    #[cfg(feature = "kobo")]
+    pub fn peek(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common) -> Option<bool> {
+        let still = self.selection.is_none() && self.flash.is_none() && self.part.is_none();
+        if !self.paged(app) || self.chapter.is_none() || !self.placed || !still || !common.is_bare()
+        {
+            return None;
+        }
+        let here = (self.c, self.at, self.page);
+        let kept = (common.touched, common.since, common.save_at.take());
+        self.turn(app, ui, common, app.peek);
+        let turned = (self.c, self.page) != (here.0, here.2);
+        let found = turned.then(|| {
+            self.pass(app, ui, common);
+            self.waiting == 0 && !ui.coming
+        });
+        if self.c != here.0 {
+            self.open(here.0, here.1);
+            (self.settle, self.placed) = (false, true);
+        }
+        (_, self.at, self.page) = here;
+        self.part = None;
+        (common.touched, common.since, common.save_at) = kept;
+        found
+    }
+
     /// False when the reader should close.
     pub fn pass(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common) -> bool {
         self.lay(app, ui);
@@ -1281,7 +1341,10 @@ impl Flow {
             stay &= common.top_bar(ui, &[]).is_none();
             let error = self.article.as_ref().map(|a| a.error.clone());
             match error {
-                Some(None) => ui.busy(area),
+                Some(None) => {
+                    ui.busy(area);
+                    ui.coming = true;
+                }
                 Some(Some(e)) => {
                     let place = area.center((area.w - 48.0).min(560.0), 40.0);
                     ui.paragraph(place, &e, Style::new(14.0), app.prefs.ink(), 9);
@@ -1508,10 +1571,10 @@ impl Flow {
             None => anyhow::bail!("the book was closed"),
         };
         let name = format!("{}\n{src}", common.doc);
-        if let Some(picture) = app.pictures.get(&name, fit, load)
-            && ui.sees(r)
-        {
-            ui.picture(r, 0.0, &picture);
+        match app.pictures.get(&name, fit, load) {
+            _ if !ui.sees(r) => {}
+            Some(picture) => ui.picture(r, 0.0, &picture),
+            None => ui.coming |= !app.pictures.failed(&name, fit),
         }
     }
 
@@ -1640,6 +1703,9 @@ impl Flow {
                 ),
                 (Do::CopyLink, icons::LINK, "Copy the link", false),
             ]);
+        }
+        if PAPER {
+            all.push((Do::Device, icons::LIGHT_MODE, "Light and Wi-Fi", false));
         }
         all.push((Do::Search, icons::SEARCH, "Search", false));
         if !common.toc.is_empty() {
