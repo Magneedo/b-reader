@@ -2,6 +2,7 @@
 //! dhcpcd are the Kobo's own.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,6 +26,11 @@ const MODULES: [&str; 4] = [
     "wlan_drv_gen4m",
 ];
 const POWER: &str = "/dev/wmtWifi";
+/// What Kobo's software tells the chip before it is switched on, and after it
+/// was switched off.
+const CHIP: &str = "/proc/driver/wmt_dbg";
+const UNLOCK: &str = "0xDB9DB9";
+const CORE: &str = "/dev/stpwmt";
 /// Where wpa_supplicant listens.
 const CONTROL: &str = "/var/run/wpa_supplicant";
 /// Networks the Kobo knew before.
@@ -240,20 +246,58 @@ fn prepare() -> Result<PathBuf> {
     Ok(file)
 }
 
+/// Tells a device something. One that is not there yet must not become a file.
+fn write(device: &str, what: &str) -> std::io::Result<()> {
+    let mut device = fs::OpenOptions::new().write(true).open(path(device))?;
+    device.write_all(what.as_bytes())
+}
+
+/// Switches the card on or off, as Kobo's software does.
+fn switch(on: bool) -> Result<()> {
+    let tell = |what: &str| {
+        let _ = write(CHIP, UNLOCK).and_then(|()| write(CHIP, what));
+    };
+    if on {
+        tell("7 9 1");
+    }
+    write(POWER, if on { "1" } else { "0" }).context("the Wi-Fi chip")?;
+    if !on {
+        tell("7 9 0");
+    }
+    Ok(())
+}
+
+/// Loads what of the driver is not there yet; some of it may have failed the
+/// last time.
+fn load() -> Result<()> {
+    let loaded = fs::read_to_string(path("/proc/modules")).unwrap_or_default();
+    for module in MODULES {
+        if !loaded.lines().any(|l| l.split(' ').next() == Some(module)) {
+            run("insmod", &[&path(&format!("{DRIVERS}/{module}.ko"))])?;
+        }
+    }
+    // Tells the driver which chip it is, which has it make this device. Then
+    // it tries to load what is loaded, and fails.
+    if !Path::new(&path(CORE)).exists() {
+        let _ = run("wmt_loader", &[]);
+    }
+    // Gives the chip its firmware whenever that is switched on, also after
+    // this program has ended.
+    if run("pidof", &["wmt_launcher"]).is_err() {
+        run("sh", &["-c", "wmt_launcher -p /lib/firmware &"])?;
+    }
+    Ok(())
+}
+
 /// Gives the card power and has it look for the networks in `file`.
 fn power_on(state: &mut State, file: &Path) -> Result<()> {
     if state.powered {
         return Ok(());
     }
-    let loaded = fs::read_to_string(path("/proc/modules")).unwrap_or_default();
-    for module in MODULES {
-        let name = |l: &str| l.split(' ').next() == Some(module);
-        if !loaded.lines().any(name) {
-            run("insmod", &[&path(&format!("{DRIVERS}/{module}.ko"))])?;
-        }
-    }
+    load()?;
     let card = path(&format!("/sys/class/net/{CARD}"));
-    fs::write(path(POWER), "1").context("the Wi-Fi chip")?;
+    // It does not take that while its firmware is on the way.
+    until(8, || switch(true).ok()).context("The Wi-Fi chip does not start.")?;
     if until(8, || fs::exists(&card).ok().filter(|e| *e)).is_none() {
         bail!("The Wi-Fi chip does not answer.");
     }
@@ -330,7 +374,7 @@ fn power_off(state: &mut State) {
         let _ = ask("TERMINATE");
         let _ = run("ifconfig", &[CARD, "down"]);
     }
-    let _ = fs::write(path(POWER), "0");
+    let _ = switch(false);
     (state.powered, state.online) = (false, false);
 }
 

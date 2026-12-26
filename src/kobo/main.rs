@@ -230,6 +230,10 @@ impl Reader {
             // What flew by gets its greys now.
             Input::Rest if self.kind == Kind::Quick => self.again(Kind::Page),
             Input::Touch(event) => {
+                // Most of it happens when the finger is lifted.
+                if matches!(event, Event::Down(..)) {
+                    self.screen.rouse();
+                }
                 if !matches!(event, Event::Move(..)) {
                     self.since = Some(self.used);
                 }
@@ -335,6 +339,9 @@ impl Reader {
                 spare
                     .canvas
                     .paint(fonts, &mut spare.page, self.screen.width, 1);
+                if i == self.way {
+                    self.screen.lay(&spare.page);
+                }
                 trace(|| {
                     let took = start.elapsed().as_secs_f64() * 1e3;
                     format!("painted page {step:+} ahead in {took:.1} ms")
@@ -495,8 +502,9 @@ impl Reader {
     fn serve(&mut self) {
         match self.shell.app.device.ask.take() {
             Some(Ask::Sleep) => self.close(),
+            // As jobs: the reader waits for them before it falls asleep.
             Some(Ask::Scan) => {
-                std::thread::spawn(|| {
+                jobs::run(jobs::Kind::Action, || {
                     let found = wifi::scan();
                     jobs::reply(move |app: &mut App| match found {
                         Ok(all) => app.device.found(all),
@@ -505,7 +513,7 @@ impl Reader {
                 });
             }
             Some(Ask::Join(name, password)) => {
-                std::thread::spawn(move || {
+                jobs::run(jobs::Kind::Action, move || {
                     let joined = wifi::join(&name, &password);
                     jobs::reply(move |app: &mut App| match joined {
                         Ok(()) => {

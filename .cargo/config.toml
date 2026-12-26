@@ -7,3 +7,7 @@ LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_E
 # Relocations in their packed form (glibc 2.36 or later), equal functions once.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))']
 rustflags = ["-Clink-args=-Wl,-z,pack-relative-relocs -Wl,--icf=safe"]
+
+# The Kobo Libra Colour. Without this Rust leaves the vector unit alone.
+[target.armv7-unknown-linux-musleabihf]
+rustflags = ["-Ctarget-cpu=cortex-a53", "-Ctarget-feature=+neon"]
