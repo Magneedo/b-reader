@@ -351,6 +351,11 @@ impl Books {
             option(&format!("on {}", s.id), &format!("Put on “{}”", s.name));
             option(&format!("off {}", s.id), &format!("Take off “{}”", s.name));
         }
+        if let Some(account) = me.account.as_ref().filter(|_| me.user.may(DOWNLOAD)) {
+            for (key, label) in crate::server().accounts.takers(account)? {
+                option(&format!("send {key}"), &format!("Send to {label}"));
+            }
+        }
         if me.user.may(EDIT) {
             option("tag", "Add the tags …");
             option("untag", "Take away the tags …");
@@ -502,6 +507,7 @@ impl Books {
             }
             add!(list, "<a href=\"/library/shelf/new?book={id}\">New shelf…</a>");
             out += &menu("bookmarks", "Shelves", &list);
+            out += &self.send_menu(me, &b)?;
             let mut more = String::new();
             if u.may(EDIT) {
                 add!(more, "<a href=\"/library/book/{id}/edit\">{}Edit</a>", icon("edit"));
@@ -530,6 +536,26 @@ impl Books {
         out += &self.facts(&b)?;
         out += "</div></article>";
         Ok(page(me, &b.title, &out))
+    }
+
+    /// The devices that load what is sent to them.
+    fn send_menu(&self, me: &Me, b: &Book) -> Result<String> {
+        let Some(account) = me.account.as_ref().filter(|_| me.user.may(DOWNLOAD)) else {
+            return Ok(String::new());
+        };
+        let server = crate::server();
+        let takers = server.accounts.takers(account)?;
+        if takers.is_empty() || b.formats.is_empty() {
+            return Ok(String::new());
+        }
+        let known = server.sync.of(account, &b.doc())?;
+        let mut list = String::new();
+        for (key, label) in takers {
+            let waits = known.iter().any(|c| c.kind == "send" && c.id == key);
+            let (name, words) = if waits { ("check", format!("{label} · waiting")) } else { ("add", label) };
+            list += &act(&format!("/library/book/{}/send/{key}", b.id), "", name, &words, "");
+        }
+        Ok(menu("cloud-download", "Send to a device", &list))
     }
 
     fn facts(&self, b: &Book) -> Result<String> {

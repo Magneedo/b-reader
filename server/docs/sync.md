@@ -42,6 +42,9 @@ OPDS (Basic) and for Google Reader (`ClientLogin`). 401: wrong name or password,
   and what counts instead of anything sent that was too old.
 - `refused`: places in the sent list (from 0) of what the server will never take.
   Drop them.
+- `takes` in the request: `["send"]` from an app that loads the books sent to it.
+  The answer then has `device`, what this device is called in changes of the kind
+  `send`.
 - `again`: true when the server knows less than the app does, because an older
   copy of it was put back. The answer starts from 0. Send everything you have
   once more.
@@ -54,8 +57,8 @@ per account.
 | | |
 |---|---|
 | `doc` | `book:<uuid>` as in OPDS, `file:<sha256>` for a file that is only on a device, `article:<number>`, the Google Reader id in decimal |
-| `kind` | `place`, `mark`, `favorite`, `finished`, `opened` |
-| `id` | the mark, 1 to 64 of `A-Z a-z 0-9 - _`, chosen at random by the device that makes it; `""` for the other kinds |
+| `kind` | `place`, `mark`, `favorite`, `finished`, `opened`, `send` |
+| `id` | the mark, 1 to 64 of `A-Z a-z 0-9 - _`, chosen at random by the device that makes it; for `send` the `device`; `""` for the other kinds |
 | `at` | when it happened, ms since 1970 |
 | `value` | see below; `null` takes it back, and that is remembered |
 
@@ -69,6 +72,9 @@ It takes over what the server answers, except where it has something newer
 waiting to be sent.
 
 **`favorite`, `finished`, `opened`**: `true`. `at` is when.
+
+**`send`**: `true` asks the device `id` to load the book, only for `book:`. The
+device answers with `null` once it has it.
 
 **`place`**
 
@@ -92,3 +98,11 @@ place: `own` when `by` is the same program, else look for `q` in chapter `c` nea
 | `text` | the marked words |
 | `note` | what the reader wrote |
 | `color` | `blue`, `yellow`, `green` or `pink` |
+
+## Comics for small screens
+
+`/opds/download/<id>/cbz/?fit=1264x1680` gives a comic whose pages are no larger
+than that screen, for readers that would only scale them down. It is sent while
+it is made, so its length is not known. 1264x1680 is the only size; with another
+one, for archives the server cannot read, and while it makes two others, the
+comic comes as it is.

@@ -13,6 +13,7 @@ mod editor;
 mod extract;
 mod files;
 mod find;
+mod fitted;
 mod intake;
 mod kepub;
 mod kobo;
@@ -389,6 +390,11 @@ impl Books {
             ["book", id, "convert"] if post => self.convert_one(me, number(id)?),
             ["book", id, "delete"] if post => self.delete(me, number(id)?, None),
             ["book", id, "delete", kind] if post => self.delete(me, number(id)?, Some(kind)),
+            ["book", id, "send", device] if post => {
+                let id = number(id)?;
+                let words = self.send(me, device, &[id], None)?;
+                Ok(crate::web::said(format!("/library/book/{id}"), &words))
+            }
             ["book", id, what @ ("finished" | "favorite" | "archived")] if post => {
                 let id = number(id)?;
                 self.turn(me, what, &[id], None)?;
@@ -424,11 +430,43 @@ impl Books {
                     _ => {}
                 }
                 let value = if on { true.into() } else { serde_json::Value::Null };
-                changes.push(Change::new(&b.doc(), what, "", value));
+                changes.push(crate::server().sync.change(account, &b.doc(), what, "", value)?);
             }
             db.commit()?;
         }
         crate::server().apply(account, &changes)
+    }
+
+    /// Has a device load these books the next time it asks, or no longer; None:
+    /// the other than now. Says what will happen.
+    fn send(&self, me: &Me, device: &str, books: &[i64], on: Option<bool>) -> Result<String> {
+        let account = me.account.as_ref().filter(|_| !me.user.guest()).ok_or(Status(403))?;
+        me.need(people::DOWNLOAD)?;
+        let server = crate::server();
+        let takers = server.accounts.takers(account)?;
+        let (key, label) = takers.into_iter().find(|t| t.0 == device).ok_or(Status(404))?;
+        let mut docs = vec![];
+        {
+            let db = self.db()?;
+            for id in books {
+                docs.push(library::by_id(&db, me, *id)?.ok_or(Status(404))?.doc());
+            }
+        }
+        let waits = |doc: &str| -> Result<bool> {
+            Ok(server.sync.of(account, doc)?.iter().any(|c| c.kind == "send" && c.id == key))
+        };
+        let on = match (on, docs.as_slice()) {
+            (Some(on), _) => on,
+            (None, [doc]) => !waits(doc)?,
+            _ => true,
+        };
+        let value = if on { true.into() } else { serde_json::Value::Null };
+        let made = docs.iter().map(|d| server.sync.change(account, d, "send", &key, value.clone()));
+        server.apply(account, &made.collect::<Result<Vec<Change>>>()?)?;
+        Ok(match on {
+            true => format!("{label} loads it the next time it is online."),
+            false => format!("{label} does not load it."),
+        })
     }
 
     /// Hears what devices say, and marks finished books here too.

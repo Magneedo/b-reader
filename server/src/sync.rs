@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use crate::accounts::{Accounts, Me};
+use crate::accounts::{Accounts, Me, bearer};
 use crate::http::{Req, Res, Status};
 use crate::{db, time};
 
@@ -132,9 +132,14 @@ impl Change {
                     && (self.value.is_null() || place && known && text("text") && text("note"))
             }
             "favorite" | "finished" | "opened" => self.id.is_empty() && self.value == json!(true),
+            "send" => {
+                let device = self.id.len() == 16 && hex(&self.id);
+                device && self.doc.starts_with("book:") && (self.value.is_null() || self.value == json!(true))
+            }
             _ => return false,
         };
-        let gone = self.value.is_null() && (self.kind == "mark" || self.id.is_empty());
+        let alone = self.kind == "mark" || self.id.is_empty() && self.kind != "send";
+        let gone = self.value.is_null() && alone;
         doc && self.at >= 0 && (fits || gone)
     }
 }
@@ -244,6 +249,19 @@ impl Sync {
         self.list(&sql, params![me.id, doc])
     }
 
+    /// A change made here and now: later than all there is about the same
+    /// thing, also when that came from a clock that is ahead of ours.
+    pub fn change(&self, me: &Me, doc: &str, kind: &str, id: &str, value: Value) -> Result<Change> {
+        let new = Change::new(doc, kind, id, value);
+        let sql = "SELECT at FROM sync WHERE me=? AND doc=? AND kind=? AND id=?";
+        let old: Option<i64> = self
+            .db()
+            .prepare_cached(sql)?
+            .query_row(params![me.id, doc, kind, id], |r| r.get(0))
+            .optional()?;
+        Ok(Change { at: new.at.max(old.map_or(0, |at| at + 1)), ..new })
+    }
+
     /// Everything of one kind, the newest first.
     pub fn kind(&self, me: &Me, kind: &str) -> Result<Vec<Change>> {
         let sql = format!(
@@ -265,9 +283,7 @@ impl Sync {
             Some([]) => false,
             Some([door]) if door == "sign-in" => true,
             Some([door]) if door == "sign-out" && req.is_post() => {
-                let token = req.header("authorization").and_then(|h| h.strip_prefix("Bearer "));
-                let token = token.ok_or(Status(401))?.to_string();
-                accounts.end_device(&token)?;
+                accounts.end_device(bearer(req).ok_or(Status(401))?)?;
                 return Ok(Res::json(&json!({})));
             }
             _ => bail!(Status(404)),
@@ -283,8 +299,12 @@ impl Sync {
             me => me,
         };
         let Some(me) = me else { bail!(Status(401)) };
-        let asked = serde_json::from_slice(&req.body(BODY)?).map_err(|_| Status(400))?;
-        let (out, taken) = self.answer(&me, &asked)?;
+        let asked: Value = serde_json::from_slice(&req.body(BODY)?).map_err(|_| Status(400))?;
+        let (mut out, taken) = self.answer(&me, &asked)?;
+        let takes = asked["takes"].as_array().is_some_and(|all| all.contains(&json!("send")));
+        if takes && let Some(device) = accounts.takes(req)? {
+            out["device"] = device.into();
+        }
         crate::server().books.told(&me, &taken)?;
         Ok(Res::json(&out))
     }
@@ -492,6 +512,36 @@ mod tests {
     }
 
     #[test]
+    fn a_book_goes_to_a_device_once() {
+        with(|sync| {
+            let (who, device) = (me(1), "0123456789abcdef");
+            let send = |time: i64, value: Value| json!({ "changes": [at(time, "send", device, value)] });
+            let waits = || sync.of(&who, BOOK).unwrap().iter().any(|c| c.kind == "send");
+            sync.answer(&who, &send(5, json!(true))).unwrap();
+            assert!(waits());
+            sync.answer(&who, &send(6, Value::Null)).unwrap();
+            assert!(!waits(), "it was loaded");
+            sync.answer(&who, &send(5, json!(true))).unwrap();
+            assert!(!waits(), "and is not loaded again");
+            sync.answer(&who, &send(7, json!(true))).unwrap();
+            assert!(waits(), "unless somebody sends it again");
+        });
+    }
+
+    #[test]
+    fn a_change_made_here_counts_after_a_fast_clock() {
+        with(|sync| {
+            let (who, device) = (me(1), "0123456789abcdef");
+            let ahead = (time::micros() / 1000) as i64 + 30_000;
+            let made = |value: Value| sync.change(&who, BOOK, "send", device, value).unwrap();
+            sync.answer(&who, &json!({ "changes": [at(ahead, "send", device, Value::Null)] })).unwrap();
+            assert_eq!(made(json!(true)).at, ahead + 1);
+            assert_eq!(sync.apply(&who, &[made(json!(true))]).unwrap().taken.len(), 1);
+            assert_eq!(sync.apply(&who, &[made(Value::Null)]).unwrap().taken.len(), 1);
+        });
+    }
+
+    #[test]
     fn limits() {
         with(|sync| {
             let who = me(1);
@@ -504,6 +554,10 @@ mod tests {
                 at(1, "colour", "", json!(true)),
                 at(1, "place", "", json!({ "f": 1.5 })),
                 at(1, "place", "", json!({ "c": 0.5 })),
+                at(1, "send", "", Value::Null),
+                at(1, "send", "0123456789abcdeX", json!(true)),
+                at(1, "send", "0123456789abcdef", json!("yes")),
+                json!({ "doc": "article:7", "kind": "send", "id": "0123456789abcdef", "at": 1, "value": true }),
                 at(1, "mark", "", mark("")),
                 at(1, "mark", "a/b", mark("")),
                 at(1, "mark", "a", mark(&long)),

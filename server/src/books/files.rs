@@ -12,7 +12,7 @@ use rusqlite::params;
 
 use super::library::{self, Book, Format, What};
 use super::pictures::Picture;
-use super::{Books, Me, kepub, opf, people};
+use super::{Books, Me, fitted, kepub, opf, people};
 use crate::http::{self, Req, Res, Status};
 use crate::util;
 use crate::zip::{Writer, Zip};
@@ -129,6 +129,20 @@ impl Books {
         Ok(Res::file(req, file, mime(&kind))?
             .with("Content-Disposition", offer)
             .with("Cache-Control", "no-cache"))
+    }
+
+    /// A comic made for a small screen; None when it has to go as it is.
+    pub fn fitted(&self, me: &Me, id: i64, kind: &str, screen: &str) -> Result<Option<Res>> {
+        if !matches!(kind, "cbz" | "cbt" | "cbr") {
+            return Ok(None);
+        }
+        let book = self.details(me, id)?;
+        let format = book.format(kind).ok_or(Status(404))?;
+        let made = fitted::comic(&self.file(&book, format), screen);
+        if made.is_some() {
+            super::count_download(&self.db()?, me, id)?;
+        }
+        Ok(made)
     }
 
     /// A copy of the book with the library's words about it. The same book

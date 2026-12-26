@@ -24,6 +24,9 @@ const SHORT: i64 = 2;
 const KNOWN: usize = 256;
 const FRESH: i64 = 3600;
 
+/// As much of a sign-in's key as tells one reader's devices apart.
+const SHORT_KEY: usize = 16;
+
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS account (
     id INTEGER PRIMARY KEY,
@@ -41,7 +44,9 @@ CREATE TABLE IF NOT EXISTS session (
     made INTEGER NOT NULL,
     seen INTEGER NOT NULL,
     days INTEGER NOT NULL) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS session_account ON session (account);";
+CREATE INDEX IF NOT EXISTS session_account ON session (account);
+CREATE TABLE IF NOT EXISTS taker (              -- apps that load what is sent to them
+    hash TEXT PRIMARY KEY REFERENCES session ON DELETE CASCADE) WITHOUT ROWID;";
 
 /// Somebody with an account.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,6 +109,12 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn hash(token: &str) -> String {
     util::sha256(token.as_bytes())
+}
+
+/// The token an app sends as "Bearer".
+pub fn bearer<'a>(req: &'a Req) -> Option<&'a str> {
+    let (how, token) = req.header("authorization")?.split_once(' ')?;
+    how.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
 
 impl Accounts {
@@ -181,12 +192,12 @@ impl Accounts {
     /// Which app asks: a token as "Bearer", or a name with a password or token
     /// as "Basic".
     pub fn device(&self, req: &Req) -> Result<Option<Me>> {
+        if let Some(token) = bearer(req) {
+            return self.session(token, true);
+        }
         let Some((how, what)) = req.header("authorization").and_then(|h| h.split_once(' ')) else {
             return Ok(None);
         };
-        if how.eq_ignore_ascii_case("bearer") {
-            return self.session(what.trim(), true);
-        }
         let pair = util::unb64(what).filter(|_| how.eq_ignore_ascii_case("basic"));
         let pair = pair.map(|p| String::from_utf8_lossy(&p).into_owned());
         match pair.as_deref().and_then(|p| p.split_once(':')) {
@@ -301,6 +312,27 @@ impl Accounts {
             let this = key == this;
             Ok(Session { key, label: r.get(1)?, device: r.get(2)?, made: r.get(3)?, seen: r.get(4)?, this })
         })?;
+        Ok(all.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Notes that the app that asks loads what is sent to it. Gives what the app
+    /// is called there; None when it asks without a token of its own.
+    pub fn takes(&self, req: &Req) -> Result<Option<String>> {
+        let Some(key) = bearer(req).map(hash) else { return Ok(None) };
+        let db = lock(&self.db);
+        let new = "INSERT OR IGNORE INTO taker SELECT hash FROM session WHERE device AND hash = ?";
+        db.prepare_cached(new)?.execute([&key])?;
+        let there = db.prepare_cached("SELECT 1 FROM taker WHERE hash = ?")?.exists([&key])?;
+        Ok(there.then(|| key[..SHORT_KEY].into()))
+    }
+
+    /// The apps that do, by what they are called there, with their labels.
+    pub fn takers(&self, me: &Me) -> Result<Vec<(String, String)>> {
+        let db = lock(&self.db);
+        let sql = "SELECT substr(hash, 1, ?), label FROM taker JOIN session USING (hash)
+                   WHERE account = ? ORDER BY seen DESC, made DESC";
+        let mut stmt = db.prepare_cached(sql)?;
+        let all = stmt.query_map(params![SHORT_KEY as i64, me.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(all.collect::<rusqlite::Result<_>>()?)
     }
 

@@ -9,6 +9,7 @@ One program with one account for everything, and everything it keeps in one fold
 - **Library.** Search, filters, shelves, uploads, details from Google Books and Open Library, merging, and conversion to KEPUB.
 - **Reading.** EPUB, KEPUB, CBZ, CBT and plain text in the browser, with highlights, notes and bookmarks; PDF and sound with the browser's own viewer and player.
 - **Feeds.** Subscriptions, folders, labels, searches, full articles, and a round for new articles every hour.
+- **To your devices.** Send a book to a device that runs brenReader for Kobo, from the book's page or for many at once. It arrives the next time the device is online, comics at the size of its screen.
 - **In step.** Places, highlights, bookmarks, favourites and finished books are the same in every browser, in brenReader's apps and, as far as it can take them, on a Kobo.
 
 ## Install

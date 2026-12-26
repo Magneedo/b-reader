@@ -17,6 +17,9 @@ pub struct Picture {
     data: Vec<u8>,
 }
 
+/// Difference between the parts of a color that nobody sees.
+const FAINT: u8 = 12;
+
 /// More pixels than any cover has; each takes three bytes.
 const MOST: usize = 40_000_000;
 
@@ -106,13 +109,19 @@ impl Picture {
         Ok(Picture { width, height, data: out })
     }
 
-    /// A smaller copy; every new pixel is the mean of those it covers.
+    /// A smaller copy of this width.
     pub fn scaled(self, width: usize) -> Picture {
         if width == 0 || width >= self.width {
             return self;
         }
+        let height = (self.height * width / self.width).max(1);
+        self.sized(width, height)
+    }
+
+    /// A copy no larger than the picture; every new pixel is the mean of those
+    /// it covers.
+    pub fn sized(self, width: usize, height: usize) -> Picture {
         let (w, h) = (self.width, self.height);
-        let height = (h * width / w).max(1);
         let mut out = Vec::with_capacity(width * height * 3);
         let mut row = vec![0u32; width * 3];
         let mut sum = vec![0u64; width * 3];
@@ -154,12 +163,26 @@ impl Picture {
         Picture { width, height, data: out }
     }
 
+    /// Whether nobody would see a color in it; scans of black and white pages
+    /// are never quite without.
+    fn is_grey(&self) -> bool {
+        let faint = |p: &[u8; 3]| p[0].abs_diff(p[1]).max(p[1].abs_diff(p[2])) <= FAINT;
+        self.data.as_chunks::<3>().0.iter().all(faint)
+    }
+
     pub fn jpeg(&self, quality: u8) -> Result<Vec<u8>> {
         let mut out = vec![];
         let mut to = Encoder::new(&mut out, quality);
         to.set_sampling_factor(SamplingFactor::F_2_2);
         to.set_optimized_huffman_tables(true);
-        to.encode(&self.data, self.width as u16, self.height as u16, ColorType::Rgb)?;
+        let (width, height) = (self.width as u16, self.height as u16);
+        match self.is_grey() {
+            true => {
+                let grey: Vec<u8> = self.data.as_chunks::<3>().0.iter().map(|p| p[1]).collect();
+                to.encode(&grey, width, height, ColorType::Luma)?;
+            }
+            false => to.encode(&self.data, width, height, ColorType::Rgb)?,
+        }
         Ok(out)
     }
 }
@@ -194,8 +217,28 @@ fn bitmap(data: &[u8], sane: impl Fn(usize, usize) -> Result<()>) -> Result<Pict
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// A picture with something on it.
+    pub fn plain(width: usize, height: usize, grey: bool) -> Picture {
+        let pixel = |i: usize| {
+            let v = (i % 251) as u8;
+            if grey { [v; 3] } else { [v, 0, 200] }
+        };
+        Picture { width, height, data: (0..width * height).flat_map(pixel).collect() }
+    }
+
+    #[test]
+    fn grey_pictures_stay_grey() {
+        let info = |p: &Picture| {
+            let jpeg = p.jpeg(90).unwrap();
+            let mut d = JpegDecoder::new(Cursor::new(&jpeg));
+            d.decode_headers().unwrap();
+            d.info().unwrap().components
+        };
+        assert_eq!((info(&plain(64, 64, true)), info(&plain(64, 64, false))), (1, 3));
+    }
 
     #[test]
     fn pictures() {
